@@ -185,6 +185,10 @@ void Binder::unregisterNode(MacNodeId id)
 
     // iterate all nodeIds and find HarqRx buffers dependent on 'id'
     for (const auto& [nodeId, nodeInfo] : nodeInfoMap_) {
+        if (getMacByNodeId(nodeId) == nullptr) {
+            // node has already left the simulation
+            continue;
+        }
         LteMacBase *mac = getMacFromMacNodeId(nodeId);
         mac->unregisterHarqBufferRx(id);
     }
