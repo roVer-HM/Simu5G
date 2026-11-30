@@ -195,7 +195,13 @@ void BearerManagement::createIncomingConnection(FlowControlInfo *lteInfo, bool w
     // exist (e.g. re-establishment after a partial teardown); skip instead of
     // crashing on duplicate MAC/RLC/PDCP creation.
     DrbKey rlcId = ctrlInfoToRxDrbKey(lteInfo);
-    bool isNr = (registration_->getNodeType()==UE && isNrUe(lteInfo->getDestId())); //TODO FIXME! DOES NOT WORK FOR MULTICAST!!!!!
+    // Select the local stack (LTE vs NR) of the receiving UE. For unicast, the destId is the
+    // local node id of the receiving leg. For multicast, the destId does not identify the
+    // receiver, so use the sender's technology instead: multicast members are only connected
+    // if they use the same technology as the sender (see Binder::createConnection()).
+    bool isMulticast = lteInfo->getMulticastGroupId() != NODEID_NONE;
+    MacNodeId stackSelectorId = isMulticast ? lteInfo->getSourceId() : lteInfo->getDestId();
+    bool isNr = (registration_->getNodeType()==UE && isNrUe(stackSelectorId));
     cModule *existingRlcEnt = lookupRlcEntityModule(rlcId, isNr);
     if (existingRlcEnt != nullptr && existingRlcEnt->gate("lowerIn")->isConnectedOutside()) {
         EV << "BearerManagement::createIncomingConnection - entities for " << rlcId.str() << " already exist, skipping\n";
@@ -205,7 +211,7 @@ void BearerManagement::createIncomingConnection(FlowControlInfo *lteInfo, bool w
     // Create MAC incoming connection
     FlowDescriptor desc = FlowDescriptor::fromFlowControlInfo(*lteInfo);
     MacNodeId senderId = desc.getSourceId();
-    auto mac = (registration_->getNodeType()==UE && isNrUe(lteInfo->getDestId())) ? nrMacModule.get() : macModule.get(); //TODO FIXME! DOES NOT WORK FOR MULTICAST!!!!!
+    auto mac = isNr ? nrMacModule.get() : macModule.get();
     LogicalCid lcid = mac->drbIdToLcid(desc.getDrbId());
     MacCid cid = MacCid(senderId, lcid);
     mac->createIncomingConnection(cid, desc);
