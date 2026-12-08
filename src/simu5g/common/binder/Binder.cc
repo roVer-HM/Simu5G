@@ -705,6 +705,12 @@ void Binder::joinMulticastGroup(MacNodeId nodeId, MacNodeId multicastDestId)
     nodeGroupMemberships_[nodeId].insert(multicastDestId);
 }
 
+std::set<MacNodeId> Binder::getMulticastGroups(MacNodeId nodeId)
+{
+    auto it = nodeGroupMemberships_.find(nodeId);
+    return it != nodeGroupMemberships_.end() ? it->second : std::set<MacNodeId>();
+}
+
 bool Binder::isInMulticastGroup(MacNodeId nodeId, MacNodeId multicastDestId)
 {
     return inet::containsKey(nodeGroupMemberships_, nodeId) && inet::contains(nodeGroupMemberships_[nodeId], multicastDestId);

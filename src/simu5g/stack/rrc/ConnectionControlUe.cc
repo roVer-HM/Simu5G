@@ -466,6 +466,13 @@ void ConnectionControlUe::doHandover()
         baseStationControl(servingNodeId_)->connectionSetupRequest(inet::getContainingNode(this), nodeId_, this, getCapabilities(), sessionType_);
     else
         baseStationControl(oldServingNodeId)->connectionLost(nodeId_);
+
+    // The multicast groups this leg is enrolled in are announced to the new base station, as
+    // on registration, so that it provisions the RX legs of the groups' current senders (the
+    // handover deleted them, and a leg that joined while attached nowhere never got them)
+    if (servingNodeId_ != NODEID_NONE)
+        for (MacNodeId groupId : binder_->getMulticastGroups(nodeId_))
+            multicastGroupJoined(nodeId_, groupId);
 }
 
 void ConnectionControlUe::forceHandover()
@@ -493,6 +500,14 @@ void ConnectionControlUe::deleteOwnBuffers(MacNodeId servingNodeId, bool localNo
     // delete PDCP entities for serving node at this UE
     if (!localNodeIsBeingDeleted)
         bearerManagement_->deleteLocalPdcpEntities(servingNodeId);
+
+    // The MAC dropped the connections of the D2D multicast bearers this UE receives or
+    // sends as well (they are keyed by their senders or by the group, not by the serving
+    // node): delete their RLC/PDCP entities, too, so that the RX legs can be provisioned
+    // afresh after the handover (see doHandover()) and the TX bearer is re-established on
+    // demand
+    if (!localNodeIsBeingDeleted)
+        bearerManagement_->deleteMulticastEntities(isNr_);
 
     // Flow establishment (ConnectionControlEnb::establishBearer) provisions NR-leg
     // entities for this UE at the serving node's DC secondary regardless of whether the UE's
