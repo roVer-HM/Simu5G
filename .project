@@ -3,7 +3,9 @@
 	<name>simu5G</name>
 	<comment></comment>
 	<projects>
-		<project>inet-4.7.0</project>
+		<project>inet</project>
+		<project>veins</project>
+		<project>veins_inet</project>
 	</projects>
 	<buildSpec>
 		<buildCommand>
