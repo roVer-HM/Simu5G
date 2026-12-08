@@ -337,7 +337,14 @@ void ConnectionControlEnb::releasePdcpEntities(MacNodeId legId)
 
 MacNodeId ConnectionControlEnb::otherLegOf(MacNodeId legId)
 {
-    auto *reg = check_and_cast<Registration *>(binder_->getRrcByNodeId(legId)->getSubmodule("registration"));
+    // A UE that is being removed from the simulation is already unregistered from the
+    // binder when its connection control reports the lost connection: within the UE's rrc,
+    // registration precedes connectionControl, so callFinish() runs Registration::finish()
+    // first. Its other leg (if any) is released by that leg's own connection control.
+    cModule *rrc = binder_->getRrcByNodeId(legId);
+    if (rrc == nullptr)
+        return NODEID_NONE;
+    auto *reg = check_and_cast<Registration *>(rrc->getSubmodule("registration"));
     return legId == reg->getLteNodeId() ? reg->getNrNodeId() : reg->getLteNodeId();
 }
 
