@@ -112,8 +112,11 @@ void HandoverController::finish()
 
         // do this only if this PHY layer is connected to a serving base station
         if (servingNodeId_ != NODEID_NONE) {
-            // clear buffers
-            deleteOldBuffers(servingNodeId_);
+            // clear buffers at the serving node only: the local RLC/PDCP entities are
+            // submodules of this NIC, which is deleted together with the node anyway.
+            // Deleting them here would modify the NIC's submodules while callFinish()
+            // iterates over them (-> "Submodule insertion/deletion detected" error).
+            deleteOldBuffers(servingNodeId_, false);
 
             // amc calls
             LteAmc *amc = getAmcModule(servingNodeId_);
@@ -475,7 +478,7 @@ void HandoverController::forceHandover()
     scheduleAt(NOW, handoverStarter_);
 }
 
-void HandoverController::deleteOldBuffers(MacNodeId servingNodeId)
+void HandoverController::deleteOldBuffers(MacNodeId servingNodeId, bool deleteLocalEntities)
 {
     // Delete MAC Buffers
 
@@ -484,7 +487,8 @@ void HandoverController::deleteOldBuffers(MacNodeId servingNodeId)
     servingNodeMac->deleteQueues(nodeId_);
 
     // delete queues for serving node at this UE
-    mac_->deleteQueues(servingNodeId);
+    if (deleteLocalEntities)
+        mac_->deleteQueues(servingNodeId);
 
     // Delete RLC entities
 
@@ -493,7 +497,8 @@ void HandoverController::deleteOldBuffers(MacNodeId servingNodeId)
     servingBm->deleteLocalRlcQueues(nodeId_, isNr_);
 
     // delete RLC entities for serving node at this UE
-    bearerManagement_->deleteLocalRlcQueues(nodeId_, isNr_);
+    if (deleteLocalEntities)
+        bearerManagement_->deleteLocalRlcQueues(nodeId_, isNr_);
 
     // Delete PDCP Entities
     // delete pdcpEntities[nodeId_] at old serving node
@@ -509,7 +514,8 @@ void HandoverController::deleteOldBuffers(MacNodeId servingNodeId)
         servingBm->deleteLocalPdcpEntities(nodeId_);
 
     // delete PDCP entities for serving node at this UE
-    bearerManagement_->deleteLocalPdcpEntities(servingNodeId);
+    if (deleteLocalEntities)
+        bearerManagement_->deleteLocalPdcpEntities(servingNodeId);
 
     // Flow establishment (Binder::establishDataConnection) provisions NR-leg
     // entities for this UE at the serving node's DC secondary regardless of whether the UE's
@@ -520,7 +526,7 @@ void HandoverController::deleteOldBuffers(MacNodeId servingNodeId)
     if (otherHandoverController_ != nullptr && otherHandoverController_->getServingNodeId() == NODEID_NONE) {
         MacNodeId secondaryNodeId = binder_->getSecondaryNode(servingNodeId);
         if (secondaryNodeId != NODEID_NONE)
-            otherHandoverController_->deleteOldBuffers(secondaryNodeId);
+            otherHandoverController_->deleteOldBuffers(secondaryNodeId, deleteLocalEntities);
     }
 }
 

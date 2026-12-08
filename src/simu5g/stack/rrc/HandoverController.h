@@ -114,7 +114,9 @@ class HandoverController : public cSimpleModule
 
     void triggerHandover();
     void doHandover();
-    void deleteOldBuffers(MacNodeId servingNodeId);
+    // Deletes the buffers/entities of the link between this UE and servingNodeId, at the
+    // serving node and (if deleteLocalEntities is true) at this UE.
+    void deleteOldBuffers(MacNodeId servingNodeId, bool deleteLocalEntities = true);
     void updateHysteresisThreshold(double rssi);
     LteAmc *getAmcModule(MacNodeId nodeId);
 
