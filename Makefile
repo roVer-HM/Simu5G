@@ -1,5 +1,7 @@
 FEATURETOOL = opp_featuretool
 FEATURES_H = src/simu5g/common/features.h
+# CrowNet: default location of INET within the CrowNet tree; the environment (e.g. INET's setenv) overrides it
+INET_ROOT ?= $(abspath $(CURDIR)/../inet4)
 
 .PHONY: all clean cleanall makefiles checkenvir checkmakefiles dist neddoc tests unittests moduletests
 
