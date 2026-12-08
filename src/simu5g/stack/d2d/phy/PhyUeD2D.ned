@@ -33,6 +33,7 @@ simple PhyUeD2D extends PhyUe
         string d2dMulticastCaptureEffectFactor = default("RSRP");  // "RSRP", otherwise distance-based
         bool enableMulticastD2DRangeCheck = default(false);
         double multicastD2DRange @unit(m) = default(1000m);
+        bool d2dEnforceEnbBoundOnSideLink = default(false);  // Drop D2D data frames from UEs served by a different base station
 
         //# D2D CQI statistic
         @signal[averageCqiD2D];

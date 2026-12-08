@@ -52,6 +52,11 @@ class D2dUePhy : public Base
     // the captured frames it decodes live in d2dHelper_.
     cMessage *d2dDecodingTimer_ = nullptr;
 
+    // Sidelink is limited to UEs served by the same base station: a simplified model for
+    // neighboring cells on different carrier frequencies, which Simu5G cannot model with
+    // handover. Set from the d2dEnforceEnbBoundOnSideLink parameter.
+    bool d2dEnforceEnbBoundOnSideLink_ = false;
+
     // Interned in initialize() rather than registered by a static initializer, so that
     // linking the D2D package in cannot shift the signal ids the core assigns. See the
     // "Signals" note in D2dUeMacBase.h.
@@ -87,9 +92,22 @@ class D2dUePhy : public Base
         return type == D2DMODESWITCHPKT || Base::isControlFrameType(type);
     }
 
-    /// D2D-multicast capture effect: store the frame and decode it at the end of the TTI
+    /// D2D-multicast capture effect: store the frame and decode it at the end of the TTI.
+    /// With d2dEnforceEnbBoundOnSideLink, D2D data frames from a UE served by another
+    /// base station are dropped here first.
     bool interceptIncomingFrame(LteAirFrame *frame, UserControlInfo *lteInfo) override
     {
+        if (d2dEnforceEnbBoundOnSideLink_ && (lteInfo->getDirection() == D2D || lteInfo->getDirection() == D2D_MULTI)) {
+            MacNodeId senderServingNodeId = this->binder_->getServingNodeOrSelf(lteInfo->getSourceId());
+            if (senderServingNodeId != this->servingNodeId_) {
+                EV << "D2D frame from UE " << lteInfo->getSourceId() << " served by base station " << senderServingNodeId
+                   << ", not by this UE's " << this->servingNodeId_ << " (d2dEnforceEnbBoundOnSideLink): deleted" << endl;
+                delete lteInfo;
+                delete frame;
+                return true;
+            }
+        }
+
         if (!(d2dHelper_.getMulticastEnableCaptureEffect() && this->binder_->isInMulticastGroup(this->nodeId_, lteInfo->getPacketMulticastGroupId())))
             return false;
 
@@ -171,6 +189,7 @@ void D2dUePhy<Base>::initialize(int stage)
         d2dHelper_.setMulticastEnableCaptureEffect(this->par("d2dMulticastCaptureEffect"));
         d2dHelper_.setMulticastD2DRangeCheckEnabled(this->par("enableMulticastD2DRangeCheck"));
         d2dHelper_.setMulticastD2DRange(this->par("multicastD2DRange"));
+        d2dEnforceEnbBoundOnSideLink_ = this->par("d2dEnforceEnbBoundOnSideLink");
         d2dBinder_.reference(this, "d2dBinderModule", true);
         d2dHelper_.initWatches();
     }
