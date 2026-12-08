@@ -121,6 +121,9 @@ class PhyBase : public ChannelAccess
     //Statistics
     static simsignal_t averageCqiDlSignal_;
     static simsignal_t averageCqiUlSignal_;
+    // Interned in initialize() rather than registered by a static initializer, so that
+    // it cannot shift the signal ids the core assigns
+    simsignal_t macNodeIdSignal_ = SIMSIGNAL_NULL;
 
     // last time that the node has transmitted (currently, used only by UEs)
     simtime_t lastActive_;

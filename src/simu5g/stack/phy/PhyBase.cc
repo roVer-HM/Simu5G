@@ -32,6 +32,11 @@ void PhyBase::initialize(int stage)
 
     if (stage == inet::INITSTAGE_LOCAL) {
         binder_.reference(this, "binderModule", true);
+
+        // record the MacNodeId of this leg, e.g. to map result vectors to nodes
+        macNodeIdSignal_ = registerSignal("macNodeId");
+        emit(macNodeIdSignal_, par("macNodeId").intValue());
+
         // get gate ids
         upperGateIn_ = findGate("upperGateIn");
         upperGateOut_ = findGate("upperGateOut");

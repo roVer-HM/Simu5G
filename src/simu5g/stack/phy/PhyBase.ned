@@ -38,6 +38,9 @@ simple PhyBase like IPhy
         string binderModule = default("binder");
         string channelModelModule = default("^.channelModel[0]"); // Set to "^.nrChannelModel[0]" on an NR leg, see ~NrNicUe
 
+        @signal[macNodeId](type=long);
+        @statistic[macNodeId](title="MacNodeId of the stack leg this PHY belongs to"; source="macNodeId"; record=last; autoWarmupFilter=false);  // A property of the node, not a measurement: recorded regardless of warmup-period
+
     gates:
         input upperGateIn;       // From upper layer
         output upperGateOut;    // To upper layer
