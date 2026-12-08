@@ -601,6 +601,8 @@ class Binder : public cSimpleModule
     virtual void joinMulticastGroup(MacNodeId nodeId, MacNodeId multicastDestId);
     // check if the node is enrolled in the group
     virtual bool isInMulticastGroup(MacNodeId nodeId, MacNodeId multicastDestId);
+    // the multicast groups the node is enrolled in (empty if none)
+    virtual std::set<MacNodeId> getMulticastGroups(MacNodeId nodeId);
 
     /*
      * Multicast Destination ID Support

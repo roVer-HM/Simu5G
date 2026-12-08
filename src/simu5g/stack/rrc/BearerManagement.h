@@ -99,6 +99,14 @@ class BearerManagement : public cSimpleModule
     std::map<DrbKey, cModule *> rlcEntities_;
     std::map<DrbKey, cModule *> nrRlcEntities_;
 
+    // Keys of the entities created for D2D multicast bearers, one set per leg (LTE / NR);
+    // see deleteMulticastEntities(). RX: the RLC/PDCP key (the sender); TX: the RLC key
+    // (the group) and the PDCP/flow-binding key, which differ
+    std::set<DrbKey> multicastRxKeys_;
+    std::set<DrbKey> nrMulticastRxKeys_;
+    std::set<std::pair<DrbKey, DrbKey>> multicastTxKeys_;
+    std::set<std::pair<DrbKey, DrbKey>> nrMulticastTxKeys_;
+
     // Radio Link Failure: teardown is deferred to a safe execution context via a
     // self-message, so we never delete entity modules from inside RLC/PDCP processing.
     cMessage *rlfTrigger_ = nullptr;
@@ -244,6 +252,11 @@ class BearerManagement : public cSimpleModule
     virtual cModule *lookupPdcpRelayEntityModule(DrbKey id); // the per-bearer PdcpRelayEntity compound (DcMux DL dispatch)
     virtual void deleteLocalPdcpEntities(MacNodeId nodeId);
     virtual void deleteLocalRlcQueues(MacNodeId nodeId, bool nrStack=false);
+    // Deletes the RLC and PDCP entities of the D2D multicast bearers this UE receives or
+    // sends on the given leg. Used on a handover, where the MAC drops all connections: the
+    // new base station provisions the RX legs afresh (see ConnectionControlUe::doHandover()),
+    // and the TX bearer is re-established on demand by the next packet.
+    virtual void deleteMulticastEntities(bool nrStack);
     virtual void pdcpActiveUeUL(std::set<MacNodeId> *ueSet);
 };
 

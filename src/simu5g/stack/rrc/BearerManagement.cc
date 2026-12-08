@@ -472,6 +472,9 @@ void BearerManagement::createIncomingConnection(const FlowId& flow, const Bearer
         pdcpDcMux->setGateSize("fromEntity", fromIdx + 1);
         relay->gate("x2Out")->connectTo(pdcpDcMux->gate("fromEntity", fromIdx));
     }
+
+    if (flow.d2dGroupId != NODEID_NONE)
+        (isNr ? nrMulticastRxKeys_ : multicastRxKeys_).insert(rlcId);
 }
 
 void BearerManagement::createOutgoingConnection(const FlowId& flow, const BearerRequest& reqIn, bool withPdcp)
@@ -561,6 +564,9 @@ void BearerManagement::createOutgoingConnection(const FlowId& flow, const Bearer
         ASSERT(rlcEnt2 != nullptr);
         relay->gate("legOut", 0)->connectTo(rlcEnt2->gate("upperIn"));
     }
+
+    if (flow.d2dGroupId != NODEID_NONE && registration_->getNodeType() == UE)
+        (isNr ? nrMulticastTxKeys_ : multicastTxKeys_).insert({rlcId, DrbKey(flow.destId, flow.drbId)});
 }
 
 void BearerManagement::setRlcEntityParams(cModule *entity, bool isNr)
@@ -1177,6 +1183,43 @@ void BearerManagement::deleteLocalRlcQueues(MacNodeId nodeId, bool nrStack)
             it = entities.erase(it);
         } else ++it;
     }
+}
+
+void BearerManagement::deleteMulticastEntities(bool nrStack)
+{
+    Enter_Method_Silent("deleteMulticastEntities()");
+    ASSERT(registration_->getNodeType() == UE);
+
+    // The entities are deleted with the per-peer deletion, keyed by the node id in their
+    // key. A key whose entities are already gone (e.g. a plain LTE UE deletes all of its
+    // entities on a handover anyway) is skipped: on such a UE the per-peer deletion would
+    // not be keyed and would wipe every entity.
+    auto& entities = nrStack ? nrRlcEntities_ : rlcEntities_;
+    auto deleteRlc = [&](const DrbKey& key) {
+        if (entities.count(key))
+            deleteLocalRlcQueues(key.getNodeId(), nrStack);
+    };
+    // deleting the PDCP entity of a TX bearer also releases its flow binding at Ip2Nic
+    auto deletePdcp = [&](const DrbKey& key) {
+        if (pdcpEntities_.count(key))
+            deleteLocalPdcpEntities(key.getNodeId());
+    };
+
+    // RX: RLC and PDCP keyed by the sender (rxDrbKey)
+    auto& rxKeys = nrStack ? nrMulticastRxKeys_ : multicastRxKeys_;
+    for (const DrbKey& key : rxKeys) {
+        deleteRlc(key);
+        deletePdcp(key);
+    }
+    rxKeys.clear();
+
+    // TX: RLC keyed by the group (txDrbKey), PDCP by the flow's destId
+    auto& txKeys = nrStack ? nrMulticastTxKeys_ : multicastTxKeys_;
+    for (const auto& [rlcKey, pdcpKey] : txKeys) {
+        deleteRlc(rlcKey);
+        deletePdcp(pdcpKey);
+    }
+    txKeys.clear();
 }
 
 cModule *BearerManagement::lookupPdcpEntityModule(DrbKey id)
