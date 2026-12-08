@@ -19,6 +19,7 @@
 #include <inet/networklayer/common/L3Address.h>
 
 #include "simu5g/common/LteCommon.h"
+#include "simu5g/common/LteControlInfo.h"
 #include "simu5g/common/blerCurves/PhyPisaData.h"
 #include "simu5g/nodes/ExtCell.h"
 #include "simu5g/stack/mac/LteMacBase.h"
@@ -134,6 +135,15 @@ class Binder : public cSimpleModule
     typedef std::set<MacNodeId> MulticastGroupIdSet;
     std::map<MacNodeId, MulticastGroupIdSet> nodeGroupMemberships_;
     std::set<MacNodeId> multicastTransmitterSet_;
+
+    // Multicast bearers established so far, per multicast group and keyed by (sourceId, drbId).
+    // Needed to create the incoming connections on nodes that join the group later, e.g.
+    // nodes created dynamically during the simulation (see joinMulticastGroup()).
+    struct MulticastBearer {
+        FlowControlInfo info;
+        bool withPdcp;
+    };
+    std::map<MacNodeId, std::map<std::pair<MacNodeId, DrbId>, MulticastBearer>> multicastBearers_;
 
     /*
      * Multicast destination ID support

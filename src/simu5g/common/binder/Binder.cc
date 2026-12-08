@@ -193,6 +193,17 @@ void Binder::unregisterNode(MacNodeId id)
         mac->unregisterHarqBufferRx(id);
     }
 
+    // forget the multicast bearers sent by 'id', so that nodes joining a group later do not
+    // create incoming connections for a sender that has left the simulation
+    for (auto& [groupId, bearers] : multicastBearers_) {
+        for (auto it = bearers.begin(); it != bearers.end(); ) {
+            if (it->first.first == id)
+                it = bearers.erase(it);
+            else
+                it++;
+        }
+    }
+
     // if this is an UE, remove 'id' from the UE info list
     if (getNodeTypeById(id) == UE)
         ueList_.erase(std::remove_if(ueList_.begin(), ueList_.end(),
@@ -719,6 +730,23 @@ bool Binder::isFrequencyReuseEnabled(MacNodeId nodeId)
 void Binder::joinMulticastGroup(MacNodeId nodeId, MacNodeId multicastDestId)
 {
     nodeGroupMemberships_[nodeId].insert(multicastDestId);
+
+    // A node joining after other members have already established their multicast bearers
+    // (e.g. a node created dynamically during the simulation) must get the incoming
+    // connections for these bearers as well, otherwise it would receive PDUs (the PHY accepts
+    // them based on the group membership) for which its MAC has no incoming connection.
+    // Same restriction as in createConnection(): only bearers of the same technology.
+    auto it = multicastBearers_.find(multicastDestId);
+    if (it == multicastBearers_.end())
+        return;
+    for (auto& [key, bearer] : it->second) {
+        MacNodeId sourceId = bearer.info.getSourceId();
+        if (sourceId == nodeId || isNrUe(nodeId) != isNrUe(sourceId))
+            continue;
+        EV << "Binder::joinMulticastGroup - node " << nodeId << " joins group " << multicastDestId
+           << ": creating incoming connection for existing multicast bearer from " << sourceId << endl;
+        createIncomingConnectionOnNode(nodeId, &bearer.info, getNodeTypeById(nodeId)==UE || bearer.withPdcp);
+    }
 }
 
 bool Binder::isInMulticastGroup(MacNodeId nodeId, MacNodeId multicastDestId)
@@ -1092,7 +1120,9 @@ void Binder::createConnection(FlowControlInfo *lteInfo, bool withPdcp)
         createIncomingConnectionOnNode(sourceId, &revInfo, sourceWithPdcp);
     }
     else {
-        // Multicast bearers stay unidirectional: TX at the sender, RX at the members
+        // Multicast bearers stay unidirectional: TX at the sender, RX at the members.
+        // Remember the bearer for members joining the group later (see joinMulticastGroup()).
+        multicastBearers_[groupId][{sourceId, lteInfo->getDrbId()}] = MulticastBearer{*lteInfo, withPdcp};
         for (auto& [nodeId,_] : getNodeInfoMap())  //TODO use lte ones if LTE in DC setup, and NR ones if NR in DC setup
             // temporary workaround - assume same technology for multicast group by creating the incoming
             // data connection only, if isNrUe is same for the node and the source
