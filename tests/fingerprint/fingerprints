@@ -1,4 +1,16 @@
 #!/bin/sh
+# CrowNet: default SIMU5G_ROOT to this checkout and INET_ROOT to the inet4 directory next
+# to it (the CrowNet tree layout), unless they are already set
+TEST_ROOT=$(cd "$(dirname "$0")" && pwd -P)
+if [ -z "$SIMU5G_ROOT" ]; then
+    SIMU5G_ROOT=$(cd "$TEST_ROOT/../.." && pwd -P)
+    export SIMU5G_ROOT
+fi
+if [ -z "$INET_ROOT" ] && [ -d "$SIMU5G_ROOT/../inet4" ]; then
+    INET_ROOT=$(cd "$SIMU5G_ROOT/../inet4" && pwd -P)
+    export INET_ROOT
+fi
+
 cd $(dirname $0)
 python3 fingerprinttest.py -C $SIMU5G_ROOT -e $SIMU5G_ROOT/bin/simu5g "$@"
 exitcode=$?
