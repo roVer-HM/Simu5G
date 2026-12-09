@@ -801,6 +801,8 @@ const DrbDesc *ConnectionControlEnb::findBearerDefinition(const FlowId& flow)
     if (getNodeTypeById(ueId) != UE)
         return nullptr;
     cModule *ueModule = binder_->getNodeModule(ueId);
+    if (ueModule == nullptr)
+        return nullptr;   // the UE has left the simulation, and its definitions are retired
     std::pair<MacNodeId, MacNodeId> pairKey = std::minmax(flow.sourceId, flow.destId);
     for (const AuthoredBearer& ab : bearerConfigurator_->getBearerDefinitions()) {
         if (ab.ueModule != ueModule)

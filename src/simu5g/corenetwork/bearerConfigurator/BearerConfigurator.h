@@ -12,6 +12,7 @@
 #ifndef _BEARERCONFIGURATOR_H_
 #define _BEARERCONFIGURATOR_H_
 
+#include <deque>
 #include <map>
 #include <memory>
 #include <set>
@@ -36,7 +37,7 @@ using namespace omnetpp;
  * rule tables the CoreControl delivers. Read-only for everyone once initialized.
  * See the NED file for details.
  */
-class BearerConfigurator : public cSimpleModule
+class BearerConfigurator : public cSimpleModule, public cListener
 {
   public:
     ~BearerConfigurator() override;
@@ -50,8 +51,11 @@ class BearerConfigurator : public cSimpleModule
     // the base station at the definition's first match within each node pair and
     // returned to the pair's pool with the bearer -- so a UE that moves to another
     // serving node materializes the definition afresh there.
+    // When the UE leaves the simulation, its records are retired (ueModule set to
+    // nullptr) rather than removed, so they never match a later UE and their
+    // addresses, which the base stations use as keys, stay valid.
     struct AuthoredBearer {
-        cModule *ueModule = nullptr;
+        cModule *ueModule = nullptr;   // nullptr once the UE has left the simulation
         SessionId sessionId = SessionId(0);   // the UE's session the bearer belongs to (see assignSession())
         DrbDesc desc;                  // key = (NODEID_NONE, drbId); DRBID_NONE for onDemand
         bool onDemand = false;         // true = onDemandDrbs entry (ids assigned at first match, per pair)
@@ -60,8 +64,6 @@ class BearerConfigurator : public cSimpleModule
 
         friend std::ostream& operator<<(std::ostream& os, const AuthoredBearer& e)
         {
-            // ueModule is not dereferenced here: it is not reset when a UE departs the
-            // simulation, so it can go stale while this record is still in authoredBearers_
             os << "ue=" << static_cast<const void *>(e.ueModule) << " drbKey=" << e.desc.key
                << " onDemand=" << e.onDemand << " filters=" << e.filters.size();
             return os;
@@ -80,7 +82,15 @@ class BearerConfigurator : public cSimpleModule
     // names whose bearers get ROHC (the rohcForDrbProfiles parameter)
     std::set<std::string> rohcForDrbProfiles_;
 
-    std::vector<AuthoredBearer> authoredBearers_;
+    // A deque, so that the records added for a UE that registers later leave the
+    // addresses of the existing ones intact
+    std::deque<AuthoredBearer> authoredBearers_;
+
+    // Whether the initialization-time configuration (configureDrbs()) has run
+    bool drbsConfigured_ = false;
+
+    // The UEs whose definitions are in authoredBearers_ and not retired
+    std::set<cModule *> ueModules_;
 
   protected:
     void initialize(int stage) override;
@@ -99,10 +109,19 @@ class BearerConfigurator : public cSimpleModule
     virtual bool isUplinkQfiRuleOfSession(const cValueMap *entry, const cModule *ue, SessionId session) const;
 
     // Parse the data radio bearers described by the staticDrbs and onDemandDrbs
-    // parameters (see NED documentation) into authoredBearers_. Nothing is pushed
-    // from here: the base station serving a UE installs and establishes the UE's
+    // parameters (see NED documentation) into authoredBearers_, for the UEs registered
+    // at initialization; UEs that register later are added by registerUe(). Nothing is
+    // pushed from here: the base station serving a UE installs and establishes the UE's
     // static bearers when the UE attaches (ConnectionControlEnb::sessionResourceSetup()).
     virtual void configureDrbs();
+
+    // Add the definitions of the given UEs, none of which may have any yet, to
+    // authoredBearers_ and settle them (session, default bearer, SDAP header). Returns
+    // how many UEs each entry matched, per table ("staticDrbs", "onDemandDrbs").
+    virtual std::map<std::string, std::vector<int>> addDefinitionsOf(const std::set<cModule *>& ueModules);
+
+    // A UE that leaves the simulation: its records are retired (see AuthoredBearer)
+    void receiveSignal(cComponent *source, simsignal_t signalID, intval_t nodeId, cObject *details) override;
 
     // A static definition's UE must be attached on some stack at the end of
     // initialization, or its bearer has nowhere to be established: a configuration error
@@ -121,11 +140,11 @@ class BearerConfigurator : public cSimpleModule
     // the UE's default bearer is settled, since the decision hangs on isDefault.
     virtual void computeUseSdapHeader(DrbDesc& drb);
 
-    // Parse one bearer-definition table (staticDrbs or onDemandDrbs) into
-    // authoredBearers_, and, for staticDrbs, into drbsOfUe, where the UE's default
-    // bearer is settled.
-    virtual void parseDrbDefinitions(const char *paramName, bool onDemand,
-            const std::map<cModule *, std::vector<MacNodeId>>& ueNodeIds, const std::string& networkPrefix,
+    // Parse one bearer-definition table (staticDrbs or onDemandDrbs) for the given UEs
+    // into authoredBearers_, and, for staticDrbs, into drbsOfUe, where the UE's default
+    // bearer is settled. Returns how many of the UEs each entry matched.
+    virtual std::vector<int> parseDrbDefinitions(const char *paramName, bool onDemand,
+            const std::set<cModule *>& ueModules, const std::string& networkPrefix,
             std::map<cModule *, std::map<DrbId, DrbDesc>>& drbsOfUe);
 
     // Validate the two QFI rule tables at initialization: every entry's field vocabulary
@@ -146,9 +165,19 @@ class BearerConfigurator : public cSimpleModule
 
     // ---- the bearer definitions, read by the base stations ----
 
-    // Every retained definition, in table order (staticDrbs before onDemandDrbs), of
-    // every UE; the records keep their addresses for the whole run
-    virtual const std::vector<AuthoredBearer>& getBearerDefinitions() const { return authoredBearers_; }
+    // Add the definitions of a UE that registers after initialization -- a node
+    // created at run time, e.g. by a mobility coupling such as Veins or SUMO -- as
+    // configureDrbs() does for the UEs present at initialization. Called by the core
+    // network when the UE attaches, before its sessions' resources are set up; does
+    // nothing for a UE whose definitions are in place already. An entry's "ue"
+    // pattern that matches no UE at initialization stays an error (see
+    // parseDrbDefinitions()), whether or not a later UE would match it.
+    virtual void registerUe(cModule *ueModule);
+
+    // Every retained definition of every UE, retired ones included (see
+    // AuthoredBearer); a UE's records are in table order (staticDrbs before
+    // onDemandDrbs), and the records keep their addresses for the whole run
+    virtual const std::deque<AuthoredBearer>& getBearerDefinitions() const { return authoredBearers_; }
 
     // The "epc" definition of the session of the UE that an uplink or downlink packet
     // of the session matches: the first of the session's entries, in table order,

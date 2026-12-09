@@ -46,6 +46,13 @@ void CoreControl::initialUeMessage(MacNodeId legId, ConnectionControlEnb *bs, Se
 {
     Enter_Method("initialUeMessage");
 
+    // a UE created at run time is new to the bearer definitions, which must be in
+    // place before its sessions' resources are set up (static bearers are established
+    // there)
+    cModule *ueModule = binder_->getNodeModule(legId);
+    ASSERT(ueModule != nullptr);
+    bearerConfigurator_->registerUe(ueModule);
+
     // the sessions: once per UE, at its first leg's registration; the UE's legs request
     // the same type (the UE's sessionType parameter)
     auto it = sessionsOfNode_.find(legId);

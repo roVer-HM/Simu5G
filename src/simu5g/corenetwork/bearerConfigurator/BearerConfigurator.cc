@@ -66,6 +66,7 @@ void BearerConfigurator::initialize(int stage)
 {
     if (stage == inet::INITSTAGE_LOCAL) {
         binder_.reference(this, "binderModule", true);
+        binder_->subscribe(Binder::nodeUnregisteredSignal_, this);
 
         WATCH(authoredBearers_);
         WATCH(predefinedDrbProfiles_);
@@ -146,20 +147,6 @@ void BearerConfigurator::computeUseSdapHeader(DrbDesc& drb)
 
 void BearerConfigurator::configureDrbs()
 {
-    // The node ids of each registered UE: one per stack, both naming the same UE and so
-    // the same bearers. The LTE id, which every UE has, serves as the UE's identity here.
-    std::map<cModule *, std::vector<MacNodeId>> ueNodeIds;
-    for (const auto& [nodeId, info] : binder_->getNodeInfoMap())
-        if (getNodeTypeById(nodeId) == UE && info.moduleRef != nullptr)
-            ueNodeIds[info.moduleRef].push_back(nodeId);
-
-    // UE module paths in the parameters are relative to the network
-    std::string networkPrefix = std::string(getSystemModule()->getFullPath()) + ".";
-
-    // The static bearers of each UE, collected before anything is pushed, so that the
-    // default DRB of a UE can be settled while all of its bearers are in hand
-    std::map<cModule *, std::map<DrbId, DrbDesc>> drbsOfUe;
-
     // A user profile must not redefine a predefined row: silently shadowing a
     // standardized name would make "5qi-1" mean different things in different inis.
     // Its fields must come from the entry vocabulary, minus the per-bearer ones
@@ -203,11 +190,80 @@ void BearerConfigurator::configureDrbs()
         rohcForDrbProfiles_.insert(name);
     }
 
-    parseDrbDefinitions("staticDrbs", false, ueNodeIds, networkPrefix, drbsOfUe);
-    parseDrbDefinitions("onDemandDrbs", true, ueNodeIds, networkPrefix, drbsOfUe);
+    // The registered UEs; a dual-stack UE is registered with one node id per stack,
+    // both naming the same UE and so the same bearers
+    std::set<cModule *> ueModules;
+    for (const auto& [nodeId, info] : binder_->getNodeInfoMap())
+        if (getNodeTypeById(nodeId) == UE && info.moduleRef != nullptr)
+            ueModules.insert(info.moduleRef);
+
+    // An entry whose explicit "ue" pattern matches no UE present now is a typo
+    for (const auto& [paramName, numMatched] : addDefinitionsOf(ueModules)) {
+        const cValueArray *arr = check_and_cast_nullable<const cValueArray *>(par(paramName.c_str()).objectValue());
+        for (int i = 0; i < (int)numMatched.size(); i++) {
+            const cValueMap *entry = check_and_cast<const cValueMap *>(arr->get(i).objectValue());
+            if (numMatched[i] == 0 && entry->containsKey("ue"))
+                throw cRuntimeError("%s entry %d: its \"ue\" pattern '%s' matches no registered UE with a "
+                        "compatible stack", paramName.c_str(), i, entry->get("ue").stringValue());
+        }
+    }
+    drbsConfigured_ = true;
+}
+
+void BearerConfigurator::registerUe(cModule *ueModule)
+{
+    Enter_Method("registerUe");
+    // At initialization, configureDrbs() covers the UEs registered by then
+    if (!drbsConfigured_ || ueModules_.count(ueModule) != 0)
+        return;
+    EV << "BearerConfigurator::registerUe - adding the bearer definitions of " << ueModule->getFullPath() << endl;
+    addDefinitionsOf({ueModule});
+}
+
+void BearerConfigurator::receiveSignal(cComponent *source, simsignal_t signalID, intval_t nodeId, cObject *details)
+{
+    Enter_Method_Silent("receiveSignal");
+    ASSERT(signalID == Binder::nodeUnregisteredSignal_);
+
+    // A UE is gone once none of its node ids (one per stack) is registered any more
+    std::set<cModule *> registered;
+    for (const auto& [id, info] : binder_->getNodeInfoMap())
+        registered.insert(info.moduleRef);
+    for (auto it = ueModules_.begin(); it != ueModules_.end();) {
+        if (registered.count(*it) != 0) {
+            ++it;
+            continue;
+        }
+        for (AuthoredBearer& ab : authoredBearers_)
+            if (ab.ueModule == *it)
+                ab.ueModule = nullptr;
+        it = ueModules_.erase(it);
+    }
+}
+
+std::map<std::string, std::vector<int>> BearerConfigurator::addDefinitionsOf(const std::set<cModule *>& ueModules)
+{
+    for (cModule *ueModule : ueModules)
+        ASSERT(ueModules_.count(ueModule) == 0);
+
+    // UE module paths in the parameters are relative to the network
+    std::string networkPrefix = std::string(getSystemModule()->getFullPath()) + ".";
+
+    // The static bearers of each UE, collected before anything is pushed, so that the
+    // default DRB of a UE can be settled while all of its bearers are in hand
+    std::map<cModule *, std::map<DrbId, DrbDesc>> drbsOfUe;
+
+    // The records of these UEs are appended after those of the UEs added before
+    size_t first = authoredBearers_.size();
+    std::map<std::string, std::vector<int>> numMatched;
+    numMatched["staticDrbs"] = parseDrbDefinitions("staticDrbs", false, ueModules, networkPrefix, drbsOfUe);
+    numMatched["onDemandDrbs"] = parseDrbDefinitions("onDemandDrbs", true, ueModules, networkPrefix, drbsOfUe);
+    ueModules_.insert(ueModules.begin(), ueModules.end());
+    auto added = [&]() { return std::make_pair(authoredBearers_.begin() + first, authoredBearers_.end()); };
 
     // Each definition belongs to a session of its UE
-    for (AuthoredBearer& ab : authoredBearers_) {
+    for (auto [it, end] = added(); it != end; ++it) {
+        AuthoredBearer& ab = *it;
         ab.sessionId = assignSession(ab);
         if (num(ab.sessionId) < 1 || num(ab.sessionId) > 15)
             throw cRuntimeError("the policy assigns a bearer definition of UE '%s' to session %d, which is not in 1..15",
@@ -221,7 +277,8 @@ void BearerConfigurator::configureDrbs()
 
     // A QFI is either mapped up front by a static definition or serves as an on-demand
     // selector; both claiming it would leave the on-demand entry permanently dead
-    for (const AuthoredBearer& ab : authoredBearers_) {
+    for (auto [it, end] = added(); it != end; ++it) {
+        const AuthoredBearer& ab = *it;
         if (!ab.onDemand || ab.desc.coreNetwork != CN_5GC)
             continue;
         auto uit = drbsOfUe.find(ab.ueModule);
@@ -245,8 +302,8 @@ void BearerConfigurator::configureDrbs()
             drbsOfSession[sessionOfStaticDrb(ueModule, drbId)][drbId] = &drb;
         for (auto& [sessionId, drbs] : drbsOfSession) {
             bool onDemandDefault = false;
-            for (const AuthoredBearer& ab : authoredBearers_)
-                if (ab.onDemand && ab.ueModule == ueModule && ab.sessionId == sessionId && ab.desc.isDefault)
+            for (auto [it, end] = added(); it != end; ++it)
+                if (const AuthoredBearer& ab = *it; ab.onDemand && ab.ueModule == ueModule && ab.sessionId == sessionId && ab.desc.isDefault)
                     onDemandDefault = true;
             if (!onDemandDefault && std::none_of(drbs.begin(), drbs.end(), [](const auto& e) { return e.second->isDefault; })) {
                 if (drbs.size() > 1)
@@ -260,16 +317,17 @@ void BearerConfigurator::configureDrbs()
 
         // The retained records are what establishment-time matching consults, so the
         // settled default is propagated into them
-        for (AuthoredBearer& ab : authoredBearers_)
-            if (!ab.onDemand && ab.ueModule == ueModule)
+        for (auto [it, end] = added(); it != end; ++it)
+            if (AuthoredBearer& ab = *it; !ab.onDemand && ab.ueModule == ueModule)
                 ab.desc.isDefault = allDrbs.at(ab.desc.getDrbId()).isDefault;
     }
 
     // The header decision of the retained records, now that every UE's default bearer
     // is settled; an on-demand record's descriptor copy inherits it at materialization
     // (see establishFromDefinition()/drbOfDefinition())
-    for (AuthoredBearer& ab : authoredBearers_)
-        computeUseSdapHeader(ab.desc);
+    for (auto [it, end] = added(); it != end; ++it)
+        computeUseSdapHeader(it->desc);
+    return numMatched;
 }
 
 // Whether the UE's stack contains SDAP. Structure, not configuration: the sdap
@@ -311,14 +369,15 @@ static std::vector<std::string> parseRohcField(const cValue& value, const char *
     return profiles;
 }
 
-void BearerConfigurator::parseDrbDefinitions(const char *paramName, bool onDemand,
-        const std::map<cModule *, std::vector<MacNodeId>>& ueNodeIds, const std::string& networkPrefix,
+std::vector<int> BearerConfigurator::parseDrbDefinitions(const char *paramName, bool onDemand,
+        const std::set<cModule *>& ueModules, const std::string& networkPrefix,
         std::map<cModule *, std::map<DrbId, DrbDesc>>& drbsOfUe)
 {
     const cValueArray *arr = check_and_cast_nullable<const cValueArray *>(par(paramName).objectValue());
     const cValueMap *profiles = check_and_cast_nullable<const cValueMap *>(par("drbProfiles").objectValue());
+    std::vector<int> numMatchedOfEntry;
     if (arr == nullptr || arr->size() == 0)
-        return;
+        return numMatchedOfEntry;
 
     for (int i = 0; i < (int)arr->size(); i++) {
         const cValueMap *entry = check_and_cast<const cValueMap *>(arr->get(i).objectValue());
@@ -644,7 +703,7 @@ void BearerConfigurator::parseDrbDefinitions(const char *paramName, bool onDeman
         }
         inet::PatternMatcher matcher(uePattern, true, true, true);
         int numMatched = 0;
-        for (const auto& [ueModule, nodeIds] : ueNodeIds) {
+        for (cModule *ueModule : ueModules) {
             std::string path = ueModule->getFullPath();
             if (path.compare(0, networkPrefix.size(), networkPrefix) == 0)
                 path.erase(0, networkPrefix.size());
@@ -680,10 +739,9 @@ void BearerConfigurator::parseDrbDefinitions(const char *paramName, bool onDeman
             }
             authoredBearers_.push_back(std::move(ab));
         }
-        if (numMatched == 0 && entry->containsKey("ue"))
-            throw cRuntimeError("%s entry %d: its \"ue\" pattern '%s' matches no registered UE with a "
-                    "compatible stack", paramName, i, uePattern);
+        numMatchedOfEntry.push_back(numMatched);
     }
+    return numMatchedOfEntry;
 }
 
 std::string BearerConfigurator::relativeToNetwork(const cModule *module) const
@@ -842,6 +900,7 @@ const AuthoredBearer *BearerConfigurator::findDrbDefinition(const cModule *ueMod
     // First matching definition wins, in table order (staticDrbs records are retained
     // ahead of onDemandDrbs ones); the default eps entry catches the flows no filter
     // matched.
+    ASSERT(ueModule != nullptr);   // nullptr would match the retired records
     const AuthoredBearer *defaultDef = nullptr;
     for (const AuthoredBearer& ab : authoredBearers_) {
         if (ab.ueModule != ueModule || ab.sessionId != session || ab.desc.coreNetwork != CN_EPC)
@@ -862,6 +921,7 @@ const AuthoredBearer *BearerConfigurator::findDrbDefinitionForQfi(const cModule 
     // the first default definition catches it. authoredBearers_ keeps static records
     // ahead of on-demand ones, so an authored default outranks the onDemandDrbs
     // catch-all.
+    ASSERT(ueModule != nullptr);   // nullptr would match the retired records
     const AuthoredBearer *defaultDef = nullptr;
     for (const AuthoredBearer& ab : authoredBearers_) {
         if (ab.ueModule != ueModule || ab.sessionId != session || ab.desc.coreNetwork != CN_5GC)
@@ -876,6 +936,7 @@ const AuthoredBearer *BearerConfigurator::findDrbDefinitionForQfi(const cModule 
 
 const AuthoredBearer *BearerConfigurator::findStaticDrbDefinition(const cModule *ueModule, DrbId drbId) const
 {
+    ASSERT(ueModule != nullptr);   // nullptr would match the retired records
     for (const AuthoredBearer& ab : authoredBearers_)
         if (!ab.onDemand && ab.ueModule == ueModule && ab.desc.getDrbId() == drbId)
             return &ab;
