@@ -12,7 +12,7 @@ variables:
   BUILDMODE: 'release'
   CROWNET_IMAGE_REG: '${CI_REGISTRY}'
   CROWNET_IMAGE_BASE: '${CROWNET_IMAGE_REG}/rover/crownet'
-  CROWNET_OPP_CONT_TAG: '6.4.0'        # tag of OMNeT++ container to be used (must match config/CONTAINER_VERSION.config of CrowNet)
+  CROWNET_OPP_CONT_TAG: '6.5.0'        # tag of OMNeT++ container to be used (must match config/CONTAINER_VERSION.config of CrowNet)
   CROWNET_HOME: '${CI_PROJECT_DIR}'    # all files relative to this
 
   DOCKER_CLIENT_TIMEOUT: '300'         # timeout for docker client (needs to be higher than default)
