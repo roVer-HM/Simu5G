@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -17,26 +18,25 @@
 namespace simu5g {
 
 /**
- * @class LteSchedulerEnbUl
- *
  * LTE eNB uplink scheduler.
  */
 class LteSchedulerEnbUl : public LteSchedulerEnb
 {
   protected:
 
+    Direction getDirection() const override { return UL; }
+
     typedef std::map<MacNodeId, unsigned char> HarqStatus;
     typedef std::map<MacNodeId, bool> RacStatus;
 
-    /// Minimum scheduling unit, represents the MAC SDU size
-    unsigned int scheduleUnit_;
-    //---------------------------------------------
 
     //! Uplink Synchronous H-ARQ process counter - keeps track of currently active process on connected UEs.
     std::map<GHz, HarqStatus> harqStatus_;
 
     //! RAC request flags: signals whether a UE shall be granted the RAC allocation
     std::map<GHz, RacStatus> racStatus_;
+
+    void initialize(int stage) override;
 
   protected:
 
@@ -48,6 +48,11 @@ class LteSchedulerEnbUl : public LteSchedulerEnb
      * @return
      */
     bool checkEligibility(MacNodeId id, Codeword& cw, GHz carrierFrequency) override;
+
+    /// Hook for scheduling additional (non-UL) retransmissions (e.g. D2D mirror HARQ),
+    /// called by rtxschedule() after the UL retransmission handling.
+    /// Returns the number of bytes allocated.
+    virtual unsigned int scheduleAdditionalRetransmissions(GHz carrierFrequency, BandLimitVector *bandLim = nullptr);
 
   public:
 
@@ -71,7 +76,6 @@ class LteSchedulerEnbUl : public LteSchedulerEnb
      * Schedule retransmissions for background UEs
      * @return TRUE if OFDM space is exhausted.
      */
-    bool rtxscheduleBackground(GHz carrierFrequency, BandLimitVector *bandLim = nullptr) override;
 
     /**
      * signals RAC request to the scheduler (called by e/gNb)
@@ -100,13 +104,8 @@ class LteSchedulerEnbUl : public LteSchedulerEnb
     unsigned int schedulePerAcidRtx(MacNodeId nodeId, GHz carrierFrequency, Codeword cw, unsigned char acid,
             std::vector<BandLimit> *bandLim = nullptr, Remote antenna = MACRO, bool limitBl = false) override;
 
-    unsigned int schedulePerAcidRtxD2D(MacNodeId destId, MacNodeId senderId, GHz carrierFrequency, Codeword cw, unsigned char acid,
-            std::vector<BandLimit> *bandLim = nullptr, Remote antenna = MACRO, bool limitBl = false);
 
-    unsigned int scheduleBgRtx(MacNodeId bgUeId, GHz carrierFrequency, Codeword cw, std::vector<BandLimit> *bandLim = nullptr,
-            Remote antenna = MACRO, bool limitBl = false) override;
-
-    void removePendingRac(MacNodeId nodeId);
+    virtual void removePendingRac(MacNodeId nodeId);
 };
 
 } //namespace

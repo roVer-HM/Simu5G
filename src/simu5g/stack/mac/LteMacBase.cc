@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -14,7 +15,6 @@
 #include "simu5g/common/cellInfo/CellInfo.h"
 #include "simu5g/stack/mac/LteMacBase.h"
 #include "simu5g/stack/mac/buffer/harq/LteHarqBufferTx.h"
-#include "simu5g/stack/mac/buffer/harq_d2d/LteHarqBufferRxD2D.h"
 #include "simu5g/stack/mac/buffer/harq/LteHarqBufferRx.h"
 #include "simu5g/stack/mac/packet/LteMacPdu.h"
 #include "simu5g/stack/mac/buffer/LteMacQueue.h"
@@ -22,17 +22,22 @@
 #include "simu5g/stack/mac/packet/LteMacPdu.h"
 #include "simu5g/stack/mac/buffer/LteMacBuffer.h"
 #include <assert.h>
-#include "simu5g/stack/packetFlowObserver/PacketFlowObserverBase.h"
-#include "simu5g/stack/phy/LtePhyBase.h"
+#include "simu5g/stack/phy/PhyBase.h"
+#include "simu5g/stack/packetFlowObserver/PacketFlowSignals.h"
 
 namespace simu5g {
 
 using namespace omnetpp;
 
+simsignal_t LteMacBase::macPduAckedSignal_ = registerSignal("macPduAcked");
+simsignal_t LteMacBase::macPduDiscardedSignal_ = registerSignal("macPduDiscarded");
+simsignal_t LteMacBase::rlcPduDiscardedSignal_ = registerSignal("rlcPduDiscarded");
+simsignal_t LteMacBase::grantSentSignal_ = registerSignal("grantSent");
+simsignal_t LteMacBase::ulMacPduArrivedSignal_ = registerSignal("ulMacPduArrived");
+
 // register signals
 simsignal_t LteMacBase::macBufferOverflowDlSignal_ = registerSignal("macBufferOverFlowDl");
 simsignal_t LteMacBase::macBufferOverflowUlSignal_ = registerSignal("macBufferOverFlowUl");
-simsignal_t LteMacBase::macBufferOverflowD2DSignal_ = registerSignal("macBufferOverFlowD2D");
 simsignal_t LteMacBase::receivedPacketFromUpperLayerSignal_ = registerSignal("receivedPacketFromUpperLayer");
 simsignal_t LteMacBase::receivedPacketFromLowerLayerSignal_ = registerSignal("receivedPacketFromLowerLayer");
 simsignal_t LteMacBase::sentPacketToUpperLayerSignal_ = registerSignal("sentPacketToUpperLayer");
@@ -56,7 +61,7 @@ LteMacBase::~LteMacBase()
 
 void LteMacBase::sendUpperPackets(cPacket *pkt)
 {
-    EV << NOW << " LteMacBase::sendUpperPackets, Sending packet " << pkt->getName() << " on port MAC_to_RLC\n";
+    EV << NOW << " LteMacBase::sendUpperPackets, Sending packet " << pkt->getName() << " on port upperLayerOut\n";
     // Send message
     send(pkt, upOutGate_);
     nrToUpper_++;
@@ -65,7 +70,7 @@ void LteMacBase::sendUpperPackets(cPacket *pkt)
 
 void LteMacBase::sendLowerPackets(cPacket *pkt)
 {
-    EV << NOW << " LteMacBase::sendLowerPackets, Sending packet " << pkt->getName() << " on port MAC_to_PHY\n";
+    EV << NOW << " LteMacBase::sendLowerPackets, Sending packet " << pkt->getName() << " on port phyOut\n";
     // Send message
     updateUserTxParam(pkt);
     send(pkt, downOutGate_);
@@ -119,14 +124,13 @@ void LteMacBase::fromPhy(cPacket *pktAux)
         HarqTxBuffers::iterator htit = harqTxBuffers_[carrierFreq].find(src);
         EV << NOW << " Mac::fromPhy: node " << nodeId_ << " Received HARQ Feedback pkt" << endl;
         if (htit == harqTxBuffers_[carrierFreq].end()) {
-            // if a feedback arrives, a TX buffer must exist (unless it is a handover scenario
-            // where the HARQ buffer was deleted but a feedback was in transit)
-            // this case must be taken care of
-
-            if (binder_->hasUeHandoverTriggered(nodeId_) || binder_->hasUeHandoverTriggered(src))
-                return;
-
-            throw cRuntimeError("Mac::fromPhy(): Received feedback for a non-existing H-ARQ TX buffer");
+            // A feedback for a non-existing HARQ TX buffer is a stale in-flight feedback whose
+            // buffer was torn down -- on handover, or after a radio-link-failure teardown /
+            // re-establishment. It cannot be processed (the buffer is gone), so drop it
+            // gracefully rather than aborting the simulation.
+            EV << NOW << " Mac::fromPhy: node " << nodeId_ << " - stale HARQ feedback for src "
+               << src << " with no TX buffer (torn down); dropping" << endl;
+            return;
         }
 
         auto hfbpkt = pkt->peekAtFront<LteHarqFeedback>();
@@ -161,12 +165,7 @@ void LteMacBase::fromPhy(cPacket *pktAux)
         }
         else {
             // FIXME: possible memory leak
-            LteHarqBufferRx *hrb;
-            if (userInfo->getDirection() == DL || userInfo->getDirection() == UL)
-                hrb = new LteHarqBufferRx(ENB_RX_HARQ_PROCESSES, this, binder_, src);
-            else // D2D
-                hrb = new LteHarqBufferRxD2D(ENB_RX_HARQ_PROCESSES, this, binder_, src, (userInfo->getDirection() == D2D_MULTI));
-
+            LteHarqBufferRx *hrb = createRxHarqBuffer(src, userInfo.get());
             harqRxBuffers_[carrierFreq][src] = hrb;
             hrb->insertPdu(cw, pdu);
         }
@@ -180,14 +179,35 @@ void LteMacBase::fromPhy(cPacket *pktAux)
     }
 }
 
+void LteMacBase::recordBufferOverflow(Direction dir, double sample)
+{
+    // The core MAC knows only the infrastructure directions; D2D directions are
+    // serviced by the D2D MAC subclasses, which override this.
+    if (dir == DL)
+        emit(macBufferOverflowDlSignal_, sample);
+    else if (dir == UL)
+        emit(macBufferOverflowUlSignal_, sample);
+    else
+        throw cRuntimeError("LteMacBase::recordBufferOverflow: direction %s not supported "
+                "by the core MAC", dirToA(dir).c_str());
+}
+
+LteHarqBufferRx *LteMacBase::createRxHarqBuffer(MacNodeId src, const UserControlInfo *userInfo)
+{
+    Direction dir = (Direction)userInfo->getDirection();
+    if (dir != DL && dir != UL)
+        throw cRuntimeError("LteMacBase::createRxHarqBuffer: direction %s not supported", dirToA(dir).c_str());
+    return new LteHarqBufferRx(harqProcesses_, this, binder_, src);
+}
+
 void LteMacBase::createOutgoingConnection(MacCid cid, const FlowDescriptor& connInfo)
 {
     Enter_Method("createOutgoingConnection(%s)", cid.str().c_str());
     EV << "LteMacBase::createOutgoingConnection - CID: " << cid
        << " sourceId: " << connInfo.getSourceId()
        << " destId: " << connInfo.getDestId()
-       << " direction: " << dirToA((Direction)connInfo.getDirection())
-       << " multicastGroupId: " << connInfo.getMulticastGroupId() << endl;
+       << " direction: " << dirToA(connInfo.getDirection())
+       << " d2dGroupId: " << connInfo.getD2dGroupId() << endl;
 
     ASSERT(connDescOut_.find(cid) == connDescOut_.end());
 
@@ -197,9 +217,11 @@ void LteMacBase::createOutgoingConnection(MacCid cid, const FlowDescriptor& conn
 
     connDescOut_[cid] = OutgoingConnectionInfo(connInfo, realBuffer, virtualBuffer);
 
-    // register connection to LCG map.
-    LteTrafficClass tClass = (LteTrafficClass)connInfo.getTraffic();
-    lcgMap_.insert(LcgPair(tClass, CidBufferPair(cid, virtualBuffer)));
+    // register connection to LCG map. The logical-channel configuration RRC pushes via
+    // configureLogicalChannel() must already be in place -- the stage-2 both-directions
+    // establishment invariant that getLogicalChannelConfig()'s strict throw enforces.
+    Lcg lcg = getLogicalChannelConfig(cid).lcg;
+    lcgMap_.insert(LcgPair(lcg, CidBufferPair(cid, virtualBuffer)));
 }
 
 void LteMacBase::deleteOutgoingConnection(MacCid cid)
@@ -233,9 +255,21 @@ void LteMacBase::deleteOutgoingConnection(MacCid cid)
     connDescOut_.erase(it);
 }
 
-bool LteMacBase::hasIncomingConnection(MacCid cid)
+void LteMacBase::clearOutgoingConnectionBuffers(MacCid cid)
 {
-    return !(connDescIn_.find(cid) == connDescIn_.end());
+    auto it = connDescOut_.find(cid);
+    if (it == connDescOut_.end())
+        throw cRuntimeError("LteMacBase::clearOutgoingConnectionBuffers - Connection %s not found", cid.str().c_str());
+
+    OutgoingConnectionInfo& connInfo = it->second;
+
+    // Empty the real buffer (drop all packets)
+    while (!connInfo.queue->isEmpty())
+        delete connInfo.queue->popFront();
+
+    // Empty the virtual buffer
+    while (!connInfo.buffer->isEmpty())
+        connInfo.buffer->popFront();
 }
 
 void LteMacBase::createIncomingConnection(MacCid cid, const FlowDescriptor& connInfo)
@@ -244,12 +278,30 @@ void LteMacBase::createIncomingConnection(MacCid cid, const FlowDescriptor& conn
     EV << "LteMacBase::createIncomingConnection - CID: " << cid
        << " sourceId: " << connInfo.getSourceId()
        << " destId: " << connInfo.getDestId()
-       << " direction: " << dirToA((Direction)connInfo.getDirection())
-       << " multicastGroupId: " << connInfo.getMulticastGroupId() << endl;
+       << " direction: " << dirToA(connInfo.getDirection())
+       << " d2dGroupId: " << connInfo.getD2dGroupId() << endl;
 
-    ASSERT(!hasIncomingConnection(cid));
-
+    ASSERT(connDescIn_.find(cid) == connDescIn_.end());
     connDescIn_[cid] = connInfo;
+}
+
+void LteMacBase::configureLogicalChannel(MacCid cid, const LogicalChannelConfig& cfg)
+{
+    Enter_Method("configureLogicalChannel(%s)", cid.str().c_str());
+    EV << "LteMacBase::configureLogicalChannel - CID: " << cid
+       << " rlcMode: " << rlcModeToA(cfg.rlcMode)
+       << " soFraming: " << cfg.soFraming
+       << " snFieldLength: " << cfg.snFieldLength << endl;
+
+    lcConfig_[cid] = cfg;
+}
+
+const LogicalChannelConfig& LteMacBase::getLogicalChannelConfig(MacCid cid) const
+{
+    auto it = lcConfig_.find(cid);
+    if (it == lcConfig_.end())
+        throw cRuntimeError("LteMacBase: No logical channel configuration for %s", cid.str().c_str());
+    return it->second;
 }
 
 // note: this method is never called, as it is overridden (in the same way!) in both LteMacEnb and LteMacUe
@@ -267,7 +319,7 @@ bool LteMacBase::bufferizePacket(cPacket *cpkt)
     // check if queues exist
     if (connDescOut_.find(cid) == connDescOut_.end())
         //TODO this is dead code -- this throw needs to be added in subclasses too!!!!!!!!!!!
-        throw cRuntimeError("LteMacBase::bufferizePacket - Buffer for CID %s not found. Connection must be established via Binder SMF before use.", cid.str().c_str());
+        throw cRuntimeError("LteMacBase::bufferizePacket - Buffer for CID %s not found. Connection must be established via the BearerConfigurator before use.", cid.str().c_str());
 
     OutgoingConnectionInfo& connInfo = connDescOut_.at(cid);
     LteMacQueue *queue = connInfo.queue;
@@ -278,10 +330,7 @@ bool LteMacBase::bufferizePacket(cPacket *cpkt)
     if (dropped) {
         totalOverflowedBytes_ += pkt->getByteLength();
         double sample = (double)totalOverflowedBytes_ / (NOW - getSimulation()->getWarmupPeriod());
-        simsignal_t signal = (lteInfo->getDirection() == DL) ? macBufferOverflowDlSignal_ :
-                                (lteInfo->getDirection() == UL) ? macBufferOverflowUlSignal_ :
-                                macBufferOverflowD2DSignal_;
-        emit(signal, sample);
+        recordBufferOverflow((Direction)lteInfo->getDirection(), sample);
 
         EV << "LteMacBuffers : Dropped packet: queue " << cid << " is full\n";
         delete pkt;
@@ -321,6 +370,17 @@ void LteMacBase::deleteQueues(MacNodeId nodeId)
         }
     }
 
+    // delete logical channel configuration for the departing node (shared by both
+    // directions, so this alone covers connDescOut_ and connDescIn_ above)
+    for (auto it = lcConfig_.begin(); it != lcConfig_.end(); ) {
+        if (it->first.getNodeId() == nodeId) {
+            it = lcConfig_.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
     // delete H-ARQ buffers
     for (auto& [key, harqBuffers] : harqTxBuffers_) {
         for (auto hit = harqBuffers.begin(); hit != harqBuffers.end(); ) {
@@ -349,6 +409,17 @@ void LteMacBase::deleteQueues(MacNodeId nodeId)
     // TODO remove traffic descriptor and LCG entry
 }
 
+void LteMacBase::deleteQueuesRadioLinkFailure(MacNodeId nodeId)
+{
+    Enter_Method_Silent();
+    EV << NOW << " LteMacBase::deleteQueuesRadioLinkFailure - RLF teardown for node " << nodeId << endl;
+    // Ignore any in-flight HARQ feedback for this node for the rest of this TTI
+    // (isHarqReset() consults resetHarq_), then tear down all MAC/HARQ/connection
+    // state. deleteQueues() is virtual -> dispatches to the LteMacEnb/LteMacUe override.
+    resetHarq_[nodeId] = NOW;
+    deleteQueues(nodeId);
+}
+
 void LteMacBase::decreaseNumerologyPeriodCounter()
 {
     for (auto& [index, counter] : numerologyPeriodCounter_) {
@@ -368,10 +439,10 @@ void LteMacBase::initialize(int stage)
         networkNode_ = getContainingNode(this);
 
         // Gates initialization
-        upInGate_ = gate("RLC_to_MAC");
-        upOutGate_ = gate("MAC_to_RLC");
-        downInGate_ = gate("PHY_to_MAC");
-        downOutGate_ = gate("MAC_to_PHY");
+        upInGate_ = gate("upperLayerIn");
+        upOutGate_ = gate("upperLayerOut");
+        downInGate_ = gate("phyIn");
+        downOutGate_ = gate("phyOut");
 
         // Create buffers
         queueSize_ = par("queueSize");
@@ -380,7 +451,7 @@ void LteMacBase::initialize(int stage)
         binder_.reference(this, "binderModule", true);
 
         // get the reference to the PHY layer
-        phy_ = check_and_cast<LtePhyBase *>(downOutGate_->getPathEndGate()->getOwnerModule());
+        phy_ = check_and_cast<PhyBase *>(downOutGate_->getPathEndGate()->getOwnerModule());
 
         // Set the MAC MIB
 
@@ -389,12 +460,21 @@ void LteMacBase::initialize(int stage)
         // statistics
         statDisplay_ = par("statDisplay");
 
-        packetFlowObserver_.reference(this, "packetFlowObserverModule", false);
-
-        WATCH(queueSize_);
-        WATCH(nodeId_);
-        // WATCH_MAP(connDescOut_);
-        // WATCH_MAP(connDescIn_);
+        WATCH(cellId_);
+        WATCH(totalOverflowedBytes_);
+        WATCH(lcConfig_);
+        WATCH(numerologyPeriodCounter_);
+        WATCH(resetHarq_);
+        WATCH(harqTxBuffers_);
+        WATCH(harqRxBuffers_);
+        WATCH(nrFromUpper_);
+        WATCH(nrFromLower_);
+        WATCH(nrToUpper_);
+        WATCH(nrToLower_);
+        WATCH(totalHarqErrorRateDlSum_);
+        WATCH(totalHarqErrorRateUlSum_);
+        WATCH(totalHarqErrorRateDlCount_);
+        WATCH(totalHarqErrorRateUlCount_);
     }
 }
 
@@ -413,53 +493,43 @@ void LteMacBase::handleMessage(cMessage *msg)
     cGate *incoming = pkt->getArrivalGate();
 
     if (incoming == downInGate_) {
-        // message from PHY_to_MAC gate (from lower layer)
+        // message from phyIn gate (from lower layer)
         emit(receivedPacketFromLowerLayerSignal_, pkt);
         nrFromLower_++;
         fromPhy(pkt);
     }
     else {
-        // message from RLC_to_MAC gate (from upper layer)
+        // message from upperLayerIn gate (from upper layer)
         emit(receivedPacketFromUpperLayerSignal_, pkt);
         nrFromUpper_++;
         fromRlc(pkt);
     }
 }
 
-void LteMacBase::insertMacPdu(const inet::Packet *macPdu)
+void LteMacBase::harqAckToFlowObserver(const inet::Packet *macPdu)
 {
-    auto lteInfo = macPdu->getTag<UserControlInfo>();
-    Direction dir = (Direction)lteInfo->getDirection();
-    if (packetFlowObserver_ != nullptr && (dir == DL || dir == UL)) {
-        EV << "LteMacBase::insertMacPdu" << endl;
-        auto pdu = macPdu->peekAtFront<LteMacPdu>();
-        packetFlowObserver_->insertMacPdu(pdu);
+    if (hasListeners(macPduAckedSignal_)) {
+        auto lteInfo = macPdu->getTag<UserControlInfo>();
+        Direction dir = lteInfo->getDirection();
+        if (dir == DL || dir == UL) {
+            auto pdu = macPdu->peekAtFront<LteMacPdu>();
+            MacPduSignalInfo info(lteInfo->getDestId(), pdu.get());
+            emit(macPduAckedSignal_, &info);
+        }
     }
-}
-
-void LteMacBase::harqAckToFlowObserver(inet::Ptr<const UserControlInfo> lteInfo, inet::Ptr<const LteMacPdu> macPdu)
-{
-    Direction dir = (Direction)lteInfo->getDirection();
-    if (packetFlowObserver_ != nullptr && (dir == DL || dir == UL))
-        packetFlowObserver_->macPduArrived(macPdu);
 }
 
 void LteMacBase::discardMacPdu(const inet::Packet *macPdu)
 {
-    auto lteInfo = macPdu->getTag<UserControlInfo>();
-    Direction dir = (Direction)lteInfo->getDirection();
-    if (packetFlowObserver_ != nullptr && (dir == DL || dir == UL)) {
-        auto pdu = macPdu->peekAtFront<LteMacPdu>();
-        packetFlowObserver_->discardMacPdu(pdu);
+    if (hasListeners(macPduDiscardedSignal_)) {
+        auto lteInfo = macPdu->getTag<UserControlInfo>();
+        Direction dir = lteInfo->getDirection();
+        if (dir == DL || dir == UL) {
+            auto pdu = macPdu->peekAtFront<LteMacPdu>();
+            MacPduSignalInfo info(lteInfo->getDestId(), pdu.get());
+            emit(macPduDiscardedSignal_, &info);
+        }
     }
-}
-
-void LteMacBase::discardRlcPdu(inet::Ptr<const UserControlInfo> lteInfo, unsigned int rlcSno)
-{
-    Direction dir = (Direction)lteInfo->getDirection();
-    LogicalCid lcid = lteInfo->getPacketLcid();
-    if (packetFlowObserver_ != nullptr && (dir == DL || dir == UL))
-        packetFlowObserver_->discardRlcPdu(lcid, rlcSno);
 }
 
 void LteMacBase::deleteModule() {

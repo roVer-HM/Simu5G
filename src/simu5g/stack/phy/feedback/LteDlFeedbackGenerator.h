@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -20,16 +21,15 @@
 #include "simu5g/common/timer/TTimer.h"
 #include "simu5g/common/timer/TTimerMsg_m.h"
 #include "simu5g/stack/phy/feedback/LteFeedbackComputation.h"
-#include "simu5g/stack/phy/LtePhyUe.h"
+#include "simu5g/stack/phy/PhyUe.h"
 
 namespace simu5g {
 
 using namespace omnetpp;
 
-class LtePhyUe;
+class PhyUe;
 
 /**
- * @class LteDlFeedbackGenerator
  * @brief Lte Downlink Feedback Generator
  *
  */
@@ -44,7 +44,6 @@ class LteDlFeedbackGenerator : public cSimpleModule
 
     FeedbackType fbType_;               /// feedback type (ALLBANDS, PREFERRED, WIDEBAND)
     RbAllocationType rbAllocationType_; /// resource allocation type
-    // LteFeedbackComputation* lteFeedbackComputation_; // Object used to compute the feedback
     /**
      * NOTE: fbPeriod_ MUST be greater than fbDelay_,
      * otherwise we have overlapping transmissions
@@ -59,7 +58,7 @@ class LteDlFeedbackGenerator : public cSimpleModule
 
     opp_component_ptr<CellInfo> cellInfo_; /// reference to cellInfo
     inet::ModuleRefByPar<Binder> binder_;
-    inet::ModuleRefByPar<LtePhyUe> phy_;
+    inet::ModuleRefByPar<PhyUe> phy_;
 
     // cellInfo parameters
     int numPreferredBands_;           /// number of preferred bands to use (meaningful only in PREFERRED mode)
@@ -71,7 +70,6 @@ class LteDlFeedbackGenerator : public cSimpleModule
     TTimer *tAperiodicTx_ = nullptr;
 
     // Feedback Maps
-    //typedef std::map<Remote,LteFeedback> FeedbackMap_;
     LteFeedbackDoubleVector periodicFeedback;
     LteFeedbackDoubleVector aperiodicFeedback;
 
@@ -84,14 +82,14 @@ class LteDlFeedbackGenerator : public cSimpleModule
   private:
 
     // initialize cell information
-    void initCellInfo();
+    virtual void initCellInfo();
 
     /**
      * DUMMY: should be provided by PHY
      */
-    void sendFeedback(LteFeedbackDoubleVector fb, FbPeriodicity per);
+    virtual void sendFeedback(LteFeedbackDoubleVector fb, FbPeriodicity per);
 
-    LteFeedbackComputation *getFeedbackComputationFromName(std::string name, ParameterMap& params);
+    virtual LteFeedbackComputation *getFeedbackComputationFromName(std::string name, ParameterMap& params);
 
   protected:
 
@@ -111,7 +109,7 @@ class LteDlFeedbackGenerator : public cSimpleModule
     /**
      * Channel sensing
      */
-    void sensing(FbPeriodicity per);
+    virtual void sensing(FbPeriodicity per);
 
   public:
 
@@ -125,20 +123,20 @@ class LteDlFeedbackGenerator : public cSimpleModule
      * to the Downlink Feedback Generator.
      * Called by PHY.
      */
-    void aperiodicRequest();
+    virtual void aperiodicRequest();
 
     /**
      * Function used to set the current Tx Mode.
      * Called by PHY.
      * @param newTxMode new transmission mode
      */
-    void setTxMode(TxMode newTxMode);
+    virtual void setTxMode(TxMode newTxMode);
 
     /*
      * Perform handover-related operations
      * Update cell id and the reference to the cellInfo
      */
-    void handleHandover(MacCellId newEnbId);
+    virtual void handleHandover(MacCellId newEnbId);
 };
 
 } //namespace

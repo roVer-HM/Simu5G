@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -26,23 +27,23 @@ simple UeRequestApp like IApp
     parameters:
         @display("i=block/source");
 
-        //connection infos
+        // Connection parameters
         int localPort = default(4000);
-        int deviceAppPort = default(4000); // port of the DeviceApp
-        string deviceAppAddress; // ipAddress of the DeviceApp
+        int deviceAppPort = default(4000); // Port of the DeviceApp
+        string deviceAppAddress; // IP address of the DeviceApp
 
         int requestPacketSize @unit(B) = default(10B);
 
-        int tos = default(-1); // if not -1, set the Type Of Service (IPv4) / Traffic Class (IPv6) field of sent packets to this value
+        int tos = default(-1); // If not -1, set the Type of Service (IPv4) / Traffic Class (IPv6) field of sent packets to this value
 
-        //autoscheduling infos
+        // Auto-scheduling parameters
         double period @unit("s") = default(0.2s);
         double startTime @unit("s") = default(0s);
         double stopTime @unit("s") = default(120s);
 
         string mecAppName = default("MecResponseApp");
 
-        // stats
+        // Stats
 
         @signal[responseTime];
         @statistic[responseTime](title="responseTime"; unit="s"; source="responseTime"; record=stats,mean,vector);

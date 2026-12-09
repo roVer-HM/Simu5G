@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -20,8 +21,6 @@
 namespace simu5g {
 
 /**
- * @class LteSchedulerEnbDl
- *
  * LTE eNB downlink scheduler.
  */
 class LteSchedulerEnbDl : public LteSchedulerEnb
@@ -31,7 +30,7 @@ class LteSchedulerEnbDl : public LteSchedulerEnb
 
   protected:
 
-    //---------------------------------------------
+    Direction getDirection() const override { return DL; }
 
     /**
      * Checks HARQ descriptors and returns the first free codeword.
@@ -55,7 +54,6 @@ class LteSchedulerEnbDl : public LteSchedulerEnb
      * Schedule retransmissions for background UEs
      * @return true if OFDM space is exhausted.
      */
-    bool rtxscheduleBackground(GHz carrierFrequency, BandLimitVector *bandLim = nullptr) override;
 
     /**
      * Schedules retransmission for the HARQ process of the given UE on a set of logical bands.
@@ -71,10 +69,8 @@ class LteSchedulerEnbDl : public LteSchedulerEnb
     unsigned int schedulePerAcidRtx(MacNodeId nodeId, GHz carrierFrequency, Codeword cw, unsigned char acid,
             std::vector<BandLimit> *bandLim = nullptr, Remote antenna = MACRO, bool limitBl = false) override;
 
-    unsigned int scheduleBgRtx(MacNodeId bgUeId, GHz carrierFrequency, Codeword cw, std::vector<BandLimit> *bandLim = nullptr,
-            Remote antenna = MACRO, bool limitBl = false) override;
 
-    bool getBandLimit(std::vector<BandLimit> *bandLimit, MacNodeId ueId);
+    virtual bool getBandLimit(std::vector<BandLimit> *bandLimit, MacNodeId ueId);
 
 };
 

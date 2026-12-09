@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -106,7 +107,7 @@ bool LteHarqUnitTx::pduFeedback(HarqAcknowledgment a)
     double sample;
     bool reset = false;
     auto lteInfo = pdu_->getTag<UserControlInfo>();
-    short unsigned int dir = lteInfo->getDirection();
+    Direction dir = lteInfo->getDirection();
     unsigned int ntx = transmissions_;
     if (!(status_ == TXHARQ_PDU_WAITING))
         throw cRuntimeError("Feedback sent to an H-ARQ unit not waiting for it");
@@ -142,7 +143,7 @@ bool LteHarqUnitTx::pduFeedback(HarqAcknowledgment a)
 
             if (macOwner_->getNodeType() == NODEB) {
                 // signal the MAC the need for retransmission
-                check_and_cast<LteMacEnb *>(macOwner_.get())->signalProcessForRtx(lteInfo->getDestId(), lteInfo->getCarrierFrequency(), (Direction)lteInfo->getDirection());
+                check_and_cast<LteMacEnb *>(macOwner_.get())->signalProcessForRtx(lteInfo->getDestId(), lteInfo->getCarrierFrequency(), lteInfo->getDirection());
             }
         }
     }
@@ -182,9 +183,9 @@ bool LteHarqUnitTx::pduFeedback(HarqAcknowledgment a)
     ue->emit(harqErrorRateSignal_[dir_], sample);
 
     if (ntx < 4)
-        ue->recordHarqErrorRate(sample, (Direction)dir);
+        ue->recordHarqErrorRate(sample, dir);
     else if (ntx == 4)
-        ue->recordHarqErrorRate(0, (Direction)dir);
+        ue->recordHarqErrorRate(0, dir);
 
     if (a == HARQACK)
         ue->emit(harqTxAttemptsSignal_[dir_], ntx);

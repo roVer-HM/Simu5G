@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -29,7 +30,7 @@ simple VoipReceiver like IApp
         int emodel_A = default(5);
         double emodel_Ro = default(93.2);
         double playoutDelay @unit("s") = default(0s);
-        int dimBuffer @unit(pk) = default(20pk); // in the number of packets
+        int dimBuffer @unit(pk) = default(20pk); // Number of packets
         double samplingTime @unit("s") = default(0.02s);
 
         @signal[voipFrameLoss];

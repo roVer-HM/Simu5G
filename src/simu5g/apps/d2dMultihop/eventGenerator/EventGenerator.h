@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -19,7 +20,7 @@
 #include "simu5g/common/LteDefs.h"
 #include "simu5g/apps/d2dMultihop/MultihopD2D.h"
 #include "simu5g/common/binder/Binder.h"
-#include "simu5g/stack/phy/LtePhyBase.h"
+#include "simu5g/stack/phy/PhyBase.h"
 
 namespace simu5g {
 
@@ -44,7 +45,7 @@ class EventGenerator : public cSimpleModule
 
     // store references to the PHY modules
     // (to speed up position retrieval)
-    std::map<MacNodeId, opp_component_ptr<LtePhyBase>> lteNodePhy_;
+    std::map<MacNodeId, opp_component_ptr<PhyBase>> lteNodePhy_;
 
     // notify a node to start an event dissemination
     void notifyEvent();

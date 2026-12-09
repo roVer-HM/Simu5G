@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -32,6 +33,7 @@ void AlertReceiver::initialize(int stage)
     if (port != -1) {
         socket.setOutputGate(gate("socketOut"));
         socket.bind(port);
+        socket.setCallback(this);
 
         // for multicast support
         inet::IInterfaceTable *ift = inet::getModuleFromPar<inet::IInterfaceTable>(par("interfaceTableModule"), this);
@@ -50,6 +52,8 @@ void AlertReceiver::initialize(int stage)
         // -------------------- //
     }
 
+    WATCH(delaySum);
+    WATCH(nrReceived);
 }
 
 void AlertReceiver::handleMessage(cMessage *msg)
@@ -57,10 +61,13 @@ void AlertReceiver::handleMessage(cMessage *msg)
     if (msg->isSelfMessage())
         return;
 
-    Packet *pPacket = check_and_cast<Packet *>(msg);
+    socket.processMessage(msg);
+}
 
+void AlertReceiver::socketDataArrived(UdpSocket *socket, Packet *packet)
+{
     // read Alert header
-    auto alert = pPacket->popAtFront<AlertPacket>();
+    auto alert = packet->popAtFront<AlertPacket>();
 
     // emit statistics
     simtime_t delay = simTime() - alert->getPayloadTimestamp();
@@ -71,7 +78,17 @@ void AlertReceiver::handleMessage(cMessage *msg)
 
     EV << "AlertReceiver::handleMessage - Packet received: SeqNo[" << alert->getSno() << "] Delay[" << delay << "]" << endl;
 
-    delete msg;
+    delete packet;
+}
+
+void AlertReceiver::socketErrorArrived(UdpSocket *socket, Indication *indication)
+{
+    EV_WARN << "Ignoring UDP error report " << indication->getName() << endl;
+    delete indication;
+}
+
+void AlertReceiver::socketClosed(UdpSocket *socket)
+{
 }
 
 void AlertReceiver::refreshDisplay() const

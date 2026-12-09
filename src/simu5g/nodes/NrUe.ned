@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -23,20 +24,20 @@ import simu5g.nodes.LteUe;
 module NrUe extends LteUe
 {
     parameters:
-        cellularNic.typename = default("NrNicUe");
+        cellularNic.typename = default(hasD2D ? "NrNicUeD2D" : "NrNicUe");
 
-        int nrServingNodeId = default(0); // the initial serving gNodeB of the UE; 0 if none
+        int nrServingNodeId = default(0); // The initial serving gNodeB of the UE; 0 if none
         int nrMacNodeId = default(2049+simu5g_seq("NrUe_macNodeId"));
 
         cellularNic.nrMac.collectorModule = hasRniSupport ? "^.^.nrUeCollector" : "";
-        cellularNic.nrPhy.hasCollector = hasRniSupport;
+        cellularNic.rrc.nrConnectionControl.hasCollector = hasRniSupport;
     gates:
-        input nrRadioIn @directIn;     // connection to master
+        input nrRadioIn @directIn;     // Connection to master
 
     submodules:
         //# UeStatsCollector - for MEC
         nrUeCollector: NrUeStatsCollector if hasRniSupport {
-            @display("p=127,506;is=s");
+            @display("p=125,1040;is=s");
         }
 
     connections allowunconnected:

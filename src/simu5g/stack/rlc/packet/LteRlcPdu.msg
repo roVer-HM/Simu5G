@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -76,7 +77,7 @@ void LteRlcDataPdu::pushSdu(inet::Packet *pkt)
 void LteRlcDataPdu::pushSdu(inet::Packet *pkt, int size)
 {
     // Clear tags to make sure they are not "tunnelled" over to the receiver node and "accidentally"
-    // used there -- with the exception of PdcpTrackingTag, as RLC-UM (UmRxEntity.cc) still refers to it.
+    // used there -- with the exception of PdcpTrackingTag, as the RLC-UM RX entities (LteRlcUmRxEntity/NrRlcUmRxEntity) still refer to it.
     auto pdcpTag = pkt->removeTagIfPresent<PdcpTrackingTag>();
     pkt->clearTags();
     if (pdcpTag != nullptr)
@@ -109,66 +110,35 @@ class LteRlcUmDataPdu extends LteRlcDataPdu
 };
 
 //
-// Lte RLC AM Pdu.
+// LTE RLC AM data PDU: an AMD PDU or, when rf is set, an AMD PDU segment
+// (3GPP TS 36.322 6.2.1.4 / 6.2.1.5).
 //
-class LteRlcAmPdu extends inet::FieldsChunk
+// Concatenation is modeled exactly as in the UM data PDU (the inherited SDU
+// list with per-SDU sizes plus the FI bits); an AMD PDU additionally carries
+// the poll bit, and its sequence number (10-bit on the wire; unbounded in the
+// model, as everywhere else) is the unit of ARQ.
+//
+// An AMD PDU segment -- a re-segmented retransmission built to fit a smaller
+// grant -- carries the byte range [soStart, soEnd] of the original PDU's data
+// field. As elsewhere in the model, the segment packet carries the original
+// PDU's whole SDU list, and only chunkLength reflects the bytes on the air.
+//
+class LteRlcAmDataPdu extends LteRlcDataPdu
 {
-    chunkLength = inet::B(1);
-    unsigned int totalFragments;    // Total number of fragments
-    unsigned int snoFragment;        // Sequence number of this fragment
-    unsigned int snoMainPacket;        // ID of packet (sequence number)
-
-    unsigned short amType enum(LteAmType);
-    unsigned short txNumber;
-    int firstSn;
-    int lastSn;
-    bool bitmap[] @custom;
+    chunkLength = inet::B(RLC_HEADER_AM);
+    bool pollStatus = false;    // P bit (TS 36.322 5.2.2)
+    bool rf = false;            // resegmentation flag: this is an AMD PDU segment
+    unsigned int soStart = 0;   // segment offset of the first data byte carried
+    unsigned int soEnd = 0;     // segment offset of the last data byte carried
+    bool lsf = false;           // last segment flag
 }
 
-cplusplus(LteRlcAmPdu) {{
-  protected:
-    // bitmap[] custom data
-    std::vector<bool> bitmap_;
-
-  public:
-    // bitmap[] custom functions
-    virtual size_t getBitmapArraySize() const { return bitmap_.size(); }
-    virtual void setBitmapArraySize(size_t size) { bitmap_.resize(size); }
-    virtual bool getBitmap(size_t k) const { return bitmap_.at(k); }
-    virtual void setBitmap(size_t k, bool bitmap_var) { bitmap_[k] = bitmap_var; }
-    virtual void appendBitmap(bool bitmap) { throw cRuntimeError("Method not implemented"); }
-    virtual void insertBitmap(size_t k, bool bitmap) { throw cRuntimeError("Method not implemented"); }
-    virtual void eraseBitmap(size_t k) { throw cRuntimeError("Method not implemented"); }
-
-    // bitmap[] direct access functions
-    virtual const std::vector<bool>& getBitmapVec() const { return bitmap_; }
-    void setBitmapVec(const std::vector<bool>& bitmap_vec) { handleChange(); bitmap_ = bitmap_vec; }
-
-    // sequence check functions
-    virtual bool isWhole() const { return firstSn == lastSn; }
-    virtual bool isFirst() const { return firstSn == snoFragment; }
-    virtual bool isMiddle() const { return !isFirst() && !isLast(); }
-    virtual bool isLast() const { return lastSn == snoFragment; }
-}}
-
-cplusplus(LteRlcAmPdu::copy) {{
-    bitmap_ = other.bitmap_;
-}}
-
-cplusplus(LteRlcAmPdu::parsimPack) {{
-    doParsimPacking(b, this->bitmap_);
-}}
-
-cplusplus(LteRlcAmPdu::parsimUnpack) {{
-    // doParsimUnpacking(b, this->bitmap_);
-    {
-        int n;
-        doParsimUnpacking(b, n);
-        bitmap_.resize(n);
-        bool bit;
-        for (int i = 0; i < n; i++) {
-            doParsimUnpacking(b, bit);
-            bitmap_[i] = bit;
-        }
-    }
-}}
+//
+// LTE RLC AM STATUS PDU (TS 36.322 6.2.1.6): ACK_SN plus a NACK list, with
+// byte ranges (SOstart/SOend) for partially received PDUs.
+//
+class LteRlcAmStatusPdu extends inet::FieldsChunk
+{
+    chunkLength = inet::B(2);
+    StatusPduData data;
+}

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -28,7 +29,7 @@ simple CbrReceiver like IApp
         @signal[cbrJitter](type="simtime_t");
         @signal[cbrFrameLoss](type="double");
         @signal[cbrReceivedThroughput];
-        @signal[cbrReceivedBytes](type=long); // size of each received packet
+        @signal[cbrReceivedBytes](type=long); // Size of each received packet
         @signal[cbrRcvdPkt](type=long);
         @statistic[cbrFrameDelay](title="Cbr Frame Delay"; unit="s"; source="cbrFrameDelay"; record=mean,vector);
         @statistic[cbrJitter](title="Cbr Playout Loss"; unit="s"; source="cbrJitter"; record=mean,vector);

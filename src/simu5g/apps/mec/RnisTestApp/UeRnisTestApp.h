@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -32,7 +33,7 @@ using namespace omnetpp;
 // that in the Qtenv log (set the logger parameter to dump the output to a file).
 // If the period is set to 0, then only one query is requested.
 //
-class UeRnisTestApp : public cSimpleModule
+class UeRnisTestApp : public cSimpleModule, public inet::UdpSocket::ICallback
 {
 
     // Communication to device app and MEC app
@@ -76,9 +77,14 @@ class UeRnisTestApp : public cSimpleModule
     void sendMessageToMecApp();
     void sendStopMecApp();
 
-    void handleAckStartMecApp(cMessage *msg);
-    void handleInfoMecApp(cMessage *msg);
-    void handleAckStopMecApp(cMessage *msg);
+    void handleAckStartMecApp(inet::Packet *packet);
+    void handleInfoMecApp(inet::Packet *packet);
+    void handleAckStopMecApp(inet::Packet *packet);
+
+    // UdpSocket::ICallback methods
+    void socketDataArrived(inet::UdpSocket *socket, inet::Packet *packet) override;
+    void socketErrorArrived(inet::UdpSocket *socket, inet::Indication *indication) override;
+    void socketClosed(inet::UdpSocket *socket) override;
 };
 
 } //namespace

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -19,6 +20,13 @@ using namespace inet;
 void LteCompManagerProportional::initialize(int stage)
 {
     LteCompManagerBase::initialize(stage);
+
+    if (stage == INITSTAGE_LOCAL) {
+        WATCH(provisionedBlocks_);
+        WATCH(reqBlocksMap_);
+        WATCH(partitioning_);
+        WATCH(offset_);
+    }
 }
 
 void LteCompManagerProportional::provisionalSchedule()
@@ -75,8 +83,6 @@ void LteCompManagerProportional::doCoordination()
     unsigned int totalReservedBlocks = 0;
     std::vector<double> reservation;
     for (const auto& [nodeId, req] : reqBlocksMap_) {
-
-        // requests from the current node
 
         // compute the number of blocks to reserve
         double percentage;

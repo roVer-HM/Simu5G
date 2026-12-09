@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -11,8 +12,7 @@
 
 #include "simu5g/common/LteCommon.h"
 
-#include <inet/common/packet/dissector/ProtocolDissectorRegistry.h>
-#include <inet/networklayer/ipv4/Ipv4ProtocolDissector.h>
+#include <inet/common/packet/PacketFilter.h>
 #include <inet/common/IProtocolRegistrationListener.h>
 #include <inet/common/ProtocolTag_m.h>
 
@@ -29,45 +29,15 @@ using namespace omnetpp;
 
 using namespace inet;
 
-const inet::Protocol LteProtocol::ipv4uu("ipv4uu", "IPv4 (LTE Uu link)");
-Register_Protocol_Dissector(&LteProtocol::ipv4uu, Ipv4ProtocolDissector);
-
 const inet::Protocol LteProtocol::pdcp("pdcp", "PDCP");         // Packet Data Convergence Protocol
 const inet::Protocol LteProtocol::rlc("rlc", "RLC");            // Radio Link Control
 const inet::Protocol LteProtocol::ltemac("ltemac", "LTE-MAC");  // Medium Access Control
 const inet::Protocol LteProtocol::gtp("gtp", "GTP");            // GPRS Tunneling Protocol
 const inet::Protocol LteProtocol::x2ap("x2ap", "X2AP");         // X2AP Protocol
+const inet::Protocol LteProtocol::sdap("sdap", "SDAP");         // Service Data Adaptation Protocol
+const inet::Protocol LteProtocol::unstructured("unstructured", "Unstructured");   // The payload of an Unstructured session
 
-const std::string lteTrafficClassToA(LteTrafficClass type)
-{
-    switch (type) {
-        case CONVERSATIONAL:
-            return "CONVERSATIONAL";
-        case STREAMING:
-            return "STREAMING";
-        case INTERACTIVE:
-            return "INTERACTIVE";
-        case BACKGROUND:
-            return "BACKGROUND";
-        default:
-            return "UNKNOWN_TRAFFIC_TYPE";
-    }
-}
-
-LteTrafficClass aToLteTrafficClass(std::string s)
-{
-    if (s == "CONVERSATIONAL")
-        return CONVERSATIONAL;
-    if (s == "STREAMING")
-        return STREAMING;
-    if (s == "INTERACTIVE")
-        return INTERACTIVE;
-    if (s == "BACKGROUND")
-        return BACKGROUND;
-    return UNKNOWN_TRAFFIC_TYPE;
-}
-
-const std::string rlcTypeToA(LteRlcType type)
+const std::string rlcModeToA(RlcMode type)
 {
     switch (type) {
         case TM:
@@ -77,7 +47,7 @@ const std::string rlcTypeToA(LteRlcType type)
         case AM:
             return "am";
         default:
-            return "UNKNOWN_RLC_TYPE";
+            return "UNKNOWN_RLC_MODE";
     }
 }
 
@@ -89,7 +59,7 @@ char *cStringToLower(char *str)
     return str;
 }
 
-LteRlcType aToRlcType(std::string s)
+RlcMode aToRlcMode(std::string s)
 {
     if (s == "TM")
         return TM;
@@ -97,7 +67,107 @@ LteRlcType aToRlcType(std::string s)
         return UM;
     if (s == "AM")
         return AM;
-    return UNKNOWN_RLC_TYPE;
+    return UNKNOWN_RLC_MODE;
+}
+
+const std::string sessionTypeToA(SessionType type)
+{
+    switch (type) {
+        case IP_V4:
+            return "IPv4";
+        case IP_V6:
+            return "IPv6";
+        case IP_V4V6:
+            return "IPv4v6";
+        case ETHERNET:
+            return "Ethernet";
+        case UNSTRUCTURED:
+            return "Unstructured";
+        default:
+            return "UNKNOWN_SESSION_TYPE";
+    }
+}
+
+SessionType aToSessionType(std::string s)
+{
+    if (s == "IPv4")
+        return IP_V4;
+    if (s == "IPv6")
+        return IP_V6;
+    if (s == "IPv4v6")
+        return IP_V4V6;
+    if (s == "Ethernet")
+        return ETHERNET;
+    if (s == "Unstructured")
+        return UNSTRUCTURED;
+    throw cRuntimeError("Unknown session type '%s' (expected \"IPv4\", \"IPv6\", \"IPv4v6\", \"Ethernet\" or \"Unstructured\")", s.c_str());
+}
+
+bool isIpSessionType(SessionType type)
+{
+    return type == IP_V4 || type == IP_V6 || type == IP_V4V6;
+}
+
+const std::string coreNetworkToA(CoreNetwork type)
+{
+    switch (type) {
+        case CN_EPC:
+            return "epc";
+        case CN_5GC:
+            return "5gc";
+        default:
+            return "UNKNOWN_CORE_NETWORK";
+    }
+}
+
+CoreNetwork aToCoreNetwork(std::string s)
+{
+    if (s == "epc")
+        return CN_EPC;
+    if (s == "5gc")
+        return CN_5GC;
+    return UNKNOWN_CORE_NETWORK;
+}
+
+const std::string cellGroupToA(CellGroup group)
+{
+    switch (group) {
+        case MCG:
+            return "MCG";
+        case SCG:
+            return "SCG";
+        default:
+            return "UNKNOWN_CELL_GROUP";
+    }
+}
+
+CellGroup aToCellGroup(std::string s)
+{
+    if (s == "MCG")
+        return MCG;
+    if (s == "SCG")
+        return SCG;
+    return UNKNOWN_CELL_GROUP;
+}
+
+void configurePacketFilter(inet::PacketFilter& filter, const char *spec)
+{
+    std::string s = spec;
+    if (s.rfind("expr(", 0) == 0 && !s.empty() && s.back() == ')')
+        filter.setExpression(s.substr(5, s.size() - 6).c_str());
+    else
+        filter.setPattern(spec);
+}
+
+cDynamicExpression *getExpressionFromPar(cPar& par, cDynamicExpression::IResolver *resolver)
+{
+    cObject *obj = par.objectValue();
+    auto *exprObj = dynamic_cast<cOwnedDynamicExpression *>(obj);
+    if (!exprObj)
+        throw cRuntimeError("Parameter '%s' must be an expr() expression", par.getFullPath().c_str());
+    auto *expr = exprObj->dup();
+    expr->setResolver(resolver);
+    return expr;
 }
 
 const std::string dirToA(Direction dir)
@@ -114,6 +184,15 @@ const std::string dirToA(Direction dir)
         default:
             return "Unrecognized";
     }
+}
+
+Direction directionFromBsrLcid(LogicalCid lcid, Direction fallback)
+{
+    if (lcid == D2D_SHORT_BSR)
+        return D2D;
+    if (lcid == D2D_MULTI_SHORT_BSR)
+        return D2D_MULTI;
+    return fallback;
 }
 
 const std::string d2dModeToA(LteD2DMode mode)
@@ -263,26 +342,26 @@ void verifyControlInfo(const FlowControlInfo *info)
 {
     auto srcType = getNodeTypeById(info->getSourceId());
     auto destType = getNodeTypeById(info->getDestId());
-    bool isMulticast = info->getMulticastGroupId() != NODEID_NONE;
+    bool isGroupcast = info->getD2dGroupId() != NODEID_NONE;
 
-    switch ((Direction)info->getDirection()) {
+    switch (info->getDirection()) {
         case UL:
-            ASSERT(!isMulticast);
+            ASSERT(!isGroupcast);
             ASSERT(srcType == UE);
             ASSERT(destType == NODEB);
             break;
         case DL:
-            ASSERT(!isMulticast);
+            ASSERT(!isGroupcast);
             ASSERT(srcType == NODEB);
             ASSERT(destType == UE);
             break;
         case D2D:
-            ASSERT(!isMulticast);
+            ASSERT(!isGroupcast);
             ASSERT(srcType == UE);
             ASSERT(destType == UE);
             break;
         case D2D_MULTI:
-            ASSERT(isMulticast);
+            ASSERT(isGroupcast);
             ASSERT(srcType == UE);
             //ASSERT(destType == UE);
             break;
@@ -313,6 +392,72 @@ const std::string planeToA(Plane p)
     }
 }
 
+/*
+ * Obtain the DrbKey for TX context (key by destination, i.e. remote receiver)
+ */
+DrbKey FlowId::txDrbKey() const
+{
+    if (direction == D2D_MULTI) {
+        ASSERT(d2dGroupId != NODEID_NONE);
+        return DrbKey(d2dGroupId, drbId);
+    }
+    return DrbKey(destId, drbId);
+}
+
+/*
+ * Obtain the DrbKey for RX context (key by source, i.e. remote sender)
+ */
+DrbKey FlowId::rxDrbKey() const
+{
+    return DrbKey(sourceId, drbId);
+}
+
+// Build the FlowId of the reverse leg of a duplex bearer: same DRB, endpoints and D2D
+// peer roles swapped, direction reversed (UL<->DL; a D2D flow's reverse is D2D between
+// the same pair).
+FlowId FlowId::reversed() const
+{
+    ASSERT(direction != D2D_MULTI); // multicast bearers stay unidirectional
+
+    FlowId rev = *this;
+    rev.sourceId = destId;
+    rev.destId = sourceId;
+    rev.direction = (direction == UL) ? DL :
+                    (direction == DL) ? UL : direction;
+    rev.d2dTxPeerId = d2dRxPeerId;
+    rev.d2dRxPeerId = d2dTxPeerId;
+    return rev;
+}
+
+/*
+ * Obtain the DrbKey for TX context (key by destination, i.e. remote receiver)
+ */
+DrbKey ctrlInfoToTxDrbKey(const FlowControlInfo *info)
+{
+    if (info->getDirection() == D2D_MULTI) {
+        ASSERT(info->getD2dGroupId() != NODEID_NONE);
+        return DrbKey(info->getD2dGroupId(), info->getDrbId());
+    }
+    return DrbKey(info->getDestId(), info->getDrbId());
+}
+
+/*
+ * Obtain the DrbKey for RX context (key by source, i.e. remote sender).
+ *
+ * For D2D_MULTI, we use sourceId (not d2dGroupId) because multiple
+ * senders can relay to the same multicast group, and each needs its own
+ * RX buffer. Using d2dGroupId would cause key collisions across
+ * senders. In theory, (sourceId, drbId) could collide if the same sender
+ * participates in multiple multicast groups that share the same drbId,
+ * but in practice each group uses a distinct drbId so this does not occur.
+ * A fully correct solution would require extending DrbKey to three fields
+ * (sourceId, d2dGroupId, drbId).
+ */
+DrbKey ctrlInfoToRxDrbKey(const FlowControlInfo *info)
+{
+    return DrbKey(info->getSourceId(), info->getDrbId());
+}
+
 const std::string DeploymentScenarioToA(DeploymentScenario type)
 {
     const char * str = omnetpp::cEnum::get("simu5g::DeploymentScenario")->getStringFor((intval_t)type);
@@ -324,19 +469,6 @@ DeploymentScenario aToDeploymentScenario(std::string s)
     return static_cast<DeploymentScenario>(omnetpp::cEnum::get("simu5g::DeploymentScenario")->lookup(s.c_str(), UNKNOWN_SCENARIO));
 }
 
-bool isMulticastConnection(FlowControlInfo *lteInfo)
-{
-    return lteInfo->getMulticastGroupId() != NODEID_NONE;
-}
-
-
-/*
- * Obtain the CID from the Control Info
- */
-MacCid ctrlInfoToMacCid(const FlowControlInfo *info)
-{
-    return MacCid(ctrlInfoToUeId(info), info->getLcid());
-}
 
 /*
  * Obtain the MacNodeId of a UE from packet control info
@@ -357,8 +489,8 @@ MacNodeId ctrlInfoToUeId(const FlowControlInfo *info)
         case UL:
             return info->getSourceId();
         case D2D_MULTI:
-            ASSERT(info->getMulticastGroupId() != NODEID_NONE);
-            return info->getMulticastGroupId();
+            ASSERT(info->getD2dGroupId() != NODEID_NONE);
+            return info->getD2dGroupId();
         default:
             throw cRuntimeError("ctrlInfoToMacCid - unknown direction %d", info->getDirection());
     }

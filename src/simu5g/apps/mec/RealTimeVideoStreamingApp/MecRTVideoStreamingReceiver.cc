@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -43,6 +44,11 @@ simsignal_t MecRTVideoStreamingReceiver::frameDisplayedSignal_ = registerSignal(
 simsignal_t MecRTVideoStreamingReceiver::startSessionSignal_ = registerSignal("rtVideoStreamingStartSession");
 simsignal_t MecRTVideoStreamingReceiver::stopSessionSignal_ = registerSignal("rtVideoStreamingStopSession");
 
+void MecRTVideoStreamingReceiver::finish()
+{
+    ueSocket.destroy();
+}
+
 MecRTVideoStreamingReceiver::~MecRTVideoStreamingReceiver()
 {
     cancelAndDelete(displayFrame);
@@ -71,6 +77,18 @@ void MecRTVideoStreamingReceiver::initialize(int stage)
     firstFrameDisplayed = false;
 
     displayFrame = new cMessage("displayFrame");
+
+    WATCH(playoutBuffer_);
+    WATCH(dropPackets_);
+    WATCH(stopped);
+    WATCH(fps);
+    WATCH(ueAppAddress);
+    WATCH(ueAppPort);
+    WATCH(currentSessionId_);
+    WATCH(firstFrameDisplayed);
+    WATCH(lastFrameDisplayed_);
+    WATCH(expectedFrameDisplayed_);
+    WATCH(lastfragment_);
 }
 
 void MecRTVideoStreamingReceiver::handleMessage(cMessage *msg)
@@ -278,7 +296,8 @@ double MecRTVideoStreamingReceiver::playoutFrame()
             EV << "The expected frame with number [" << expectedFrameDisplayed_ << "] is missing, the first frame number in the buffer has number [" << frameData.frameNumber << "]" << endl;
         }
         else if (frameData.frameNumber < expectedFrameDisplayed_) {
-            // for now it is a debug
+            // processPacket() discards segments of frames older than expectedFrameDisplayed_,
+            // so a frame below it can never reach the buffer
             throw cRuntimeError("The first frame in the buffer has a frame number [%d] lower than the expected one [%d]. This should not happen.", frameData.frameNumber, expectedFrameDisplayed_);
         }
     }
@@ -326,39 +345,45 @@ void MecRTVideoStreamingReceiver::processPacket(Packet *packet)
         EV << "MecRTVideoStreamingReceiver::processPacket - received packet related to frame [" << frameNumber << "], but the last frame displayed is [" << lastFrameDisplayed_ << "] discarded" << endl;
         return;
     }
+    if (firstFrameDisplayed && frameNumber < expectedFrameDisplayed_) {
+        // The playout clock has already moved past this frame's slot (it was missing when
+        // its turn came, so expectedFrameDisplayed_ advanced while lastFrameDisplayed_
+        // did not). A late segment can no longer be displayed: buffering it would put a
+        // frame older than the next expected one at the head of the playout buffer.
+        EV << "MecRTVideoStreamingReceiver::processPacket - received packet related to frame [" << frameNumber << "], but the playout already expects frame [" << expectedFrameDisplayed_ << "]; late segment discarded" << endl;
+        return;
+    }
+    // check if the frame structure is already present in the buffer. Or create a new one
+    auto frameStruct = playoutBuffer_.find(frameNumber);
+    if (frameStruct == playoutBuffer_.end()) {
+        ReceivingFrameStatus newFrame;
+        newFrame.frameSize = header->getFrameLength();
+        newFrame.currentSize = header->getPayloadLength();
+        //newFrame.playoutTime = simTime().dbl() + playoutTime;
+        newFrame.frameNumber = frameNumber;
+        newFrame.numberOfFragments = header->getTotalFrags();
+        newFrame.numberOfFragmentsReceived = 1;
+
+        playoutBuffer_.insert({ frameNumber, newFrame });
+        int size = playoutBuffer_.size();
+        ueAppModule_->emit(playoutBufferLengthSignal_, size);
+
+        EV << "MecRTVideoStreamingReceiver::processPacket - store new frame [" << newFrame.frameNumber << "], packet with seqNum [" << header->getSequenceNumber() << "] contains "
+           << header->getPayloadLength() << " bytes.\nThe current size of the frame is " << newFrame.currentSize << " of "
+           << newFrame.frameSize << " bytes" << endl;
+    }
     else {
-        // check if the frame structure is already present in the buffer. Or create a new one
-        auto frameStruct = playoutBuffer_.find(frameNumber);
-        if (frameStruct == playoutBuffer_.end()) {
-            ReceivingFrameStatus newFrame;
-            newFrame.frameSize = header->getFrameLength();
-            newFrame.currentSize = header->getPayloadLength();
-            //newFrame.playoutTime = simTime().dbl() + playoutTime;
-            newFrame.frameNumber = frameNumber;
-            newFrame.numberOfFragments = header->getTotalFrags();
-            newFrame.numberOfFragmentsReceived = 1;
+        frameStruct->second.currentSize += header->getPayloadLength();
+        frameStruct->second.numberOfFragmentsReceived += 1;
 
-            playoutBuffer_.insert({ frameNumber, newFrame });
-            int size = playoutBuffer_.size();
-            ueAppModule_->emit(playoutBufferLengthSignal_, size);
+        EV << "MecRTVideoStreamingReceiver::processPacket - packet with seqNum [" << header->getSequenceNumber() << "] relative to frame ["
+           << frameStruct->second.frameNumber << "] contains " << header->getPayloadLength() << " bytes.\nThe current size of the frame is " << frameStruct->second.currentSize << " of "
+           << frameStruct->second.frameSize << " bytes" << endl;
 
-            EV << "MecRTVideoStreamingReceiver::processPacket - store new frame [" << newFrame.frameNumber << "], packet with seqNum [" << header->getSequenceNumber() << "] contains "
-               << header->getPayloadLength() << " bytes.\nThe current size of the frame is " << newFrame.currentSize << " of "
-               << newFrame.frameSize << " bytes" << endl;
-        }
-        else {
-            frameStruct->second.currentSize += header->getPayloadLength();
-            frameStruct->second.numberOfFragmentsReceived += 1;
-
-            EV << "MecRTVideoStreamingReceiver::processPacket - packet with seqNum [" << header->getSequenceNumber() << "] relative to frame ["
-               << frameStruct->second.frameNumber << "] contains " << header->getPayloadLength() << " bytes.\nThe current size of the frame is " << frameStruct->second.currentSize << " of "
-               << frameStruct->second.frameSize << " bytes" << endl;
-
-            if (frameStruct->second.currentSize > frameStruct->second.frameSize) {
-                // just a debug
-                // this should not happen
-                throw cRuntimeError("MecRTVideoStreamingReceiver::processPacket - frame has a current size [%d], bigger than the expected [%d]", frameStruct->second.currentSize, frameStruct->second.frameSize);
-            }
+        if (frameStruct->second.currentSize > frameStruct->second.frameSize) {
+            // just a debug
+            // this should not happen
+            throw cRuntimeError("MecRTVideoStreamingReceiver::processPacket - frame has a current size [%d], bigger than the expected [%d]", frameStruct->second.currentSize, frameStruct->second.frameSize);
         }
     }
 }

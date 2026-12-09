@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -20,27 +21,13 @@ namespace simu5g {
 
 using namespace omnetpp;
 
-LteSchedulerUeUl::LteSchedulerUeUl(LteMacUe *mac, GHz carrierFrequency) : mac_(mac), lcgScheduler_(mac), carrierFrequency_(carrierFrequency)
+LteSchedulerUeUl::LteSchedulerUeUl(LteMacUe *mac, GHz carrierFrequency) : mac_(mac), lcgScheduler_(mac->createLcgScheduler()), carrierFrequency_(carrierFrequency)
 {
-}
-
-LteSchedulerUeUl& LteSchedulerUeUl::operator=(const LteSchedulerUeUl& other)
-{
-    if (&other == this)
-        return *this;
-
-    mac_ = other.mac_;
-    scheduleList_ = other.scheduleList_;
-    scheduledBytesList_ = other.scheduledBytesList_;
-    carrierFrequency_ = other.carrierFrequency_;
-
-    lcgScheduler_ = other.lcgScheduler_;
-
-    return *this;
 }
 
 LteSchedulerUeUl::~LteSchedulerUeUl()
 {
+    delete lcgScheduler_;
 }
 
 LteMacScheduleList *LteSchedulerUeUl::schedule()
@@ -49,6 +36,7 @@ LteMacScheduleList *LteSchedulerUeUl::schedule()
 
     // clean up old scheduling decisions
     scheduleList_.clear();
+    scheduledBytesList_.clear();
 
     // get the grant
     const LteSchedulingGrant *grant = mac_->getSchedulingGrant(carrierFrequency_);
@@ -80,10 +68,10 @@ LteMacScheduleList *LteSchedulerUeUl::schedule()
 
         // invoke the schedule() method of the attached LCP scheduler in order to schedule
         // the connections provided
-        std::map<MacCid, unsigned int>& sdus = lcgScheduler_.schedule(availableBytes, dir);
+        std::map<MacCid, unsigned int>& sdus = lcgScheduler_->schedule(availableBytes, dir);
 
         // get the amount of bytes scheduled for each connection
-        std::map<MacCid, unsigned int>& bytes = lcgScheduler_.getScheduledBytesList();
+        std::map<MacCid, unsigned int>& bytes = lcgScheduler_->getScheduledBytesList();
 
         // TODO check if this jump is ok
         if (sdus.empty())

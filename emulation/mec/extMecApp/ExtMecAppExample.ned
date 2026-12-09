@@ -1,7 +1,8 @@
 //
 //                           Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -16,6 +17,8 @@ import inet.networklayer.ipv4.RoutingTableRecorder;
 import inet.node.ethernet.Eth10G;
 import simu5g.common.binder.Binder;
 import simu5g.common.carrierAggregation.CarrierAggregation;
+import simu5g.corenetwork.bearerConfigurator.BearerConfigurator;
+import simu5g.corenetwork.coreControl.CoreControl;
 import simu5g.nodes.NrUe;
 import simu5g.nodes.gNodeB;
 import simu5g.nodes.Upf;
@@ -25,30 +28,48 @@ import simu5g.mec.ualcmp.Ualcmp;
 import simu5g.world.radio.LteChannelControl;
 
 
+//
+// One ~gNodeB and one ~MecHost hung off the same intermediate ~Upf, behind an
+// anchor ~Upf that carries the ~Ualcmp and, behind it, the ~MecOrchestrator, plus
+// one ~NrUe. Nothing here is external: which node talks to a real host, and over
+// which interface, is configured in the ini file.
+//
+// ~ExtUeAppExample, ~ExtMecAppExample and ~ExtUeAppMecAppExample share this
+// topology and differ only in that configuration.
+//
 network ExtMecAppExample
 {
     parameters:
+        // The gNBs connect to a 5GC (Upf), so every cellular stack has SDAP:
+        // TS 37.324 ties SDAP to the 5GC connection, not to the radio
+        **.cellularNic.hasSdap = default(true);
 
-        double playgroundSizeX @unit(m); // x size of the area the nodes are in (in meters)
-        double playgroundSizeY @unit(m); // y size of the area the nodes are in (in meters)
-        double playgroundSizeZ @unit(m); // z size of the area the nodes are in (in meters)
+        double playgroundSizeX @unit(m); // X size of the area the nodes are in (in meters)
+        double playgroundSizeY @unit(m); // Y size of the area the nodes are in (in meters)
+        double playgroundSizeZ @unit(m); // Z size of the area the nodes are in (in meters)
         @display("bgb=805,500");
 
     submodules:
         routingRecorder: RoutingTableRecorder {
-            @display("p=690,104;is=s");
+            @display("p=690,74;is=s");
         }
         configurator: Ipv4NetworkConfigurator {
-            @display("p=556,34");
+            @display("p=690,124;is=s");
         }
         channelControl: LteChannelControl {
             @display("p=690,24;is=s");
         }
         binder: Binder {
-            @display("p=474,34;is=s");
+            @display("p=690,174;is=s");
+        }
+        bearerConfigurator: BearerConfigurator {
+            @display("p=690,224;is=s");
+        }
+        coreControl: CoreControl {
+            @display("p=690,324;is=s");
         }
         carrierAggregation: CarrierAggregation {
-            @display("p=368,34;is=s");
+            @display("p=690,274;is=s");
         }
         upf: Upf {
             @display("p=420,259");
@@ -84,7 +105,7 @@ network ExtMecAppExample
 
 	    //#	mec
         mecHost1.ppp++ <--> Eth10G <--> iUpf.pppg++;
-        upf.filterGate <--> Eth10G <--> ualcmp.ppp++;
+        upf.dnPppg <--> Eth10G <--> ualcmp.ppp++;
 
         ualcmp.toMecOrchestrator --> mecOrchestrator.fromUALCMP;
         ualcmp.fromMecOrchestrator <-- mecOrchestrator.toUALCMP;

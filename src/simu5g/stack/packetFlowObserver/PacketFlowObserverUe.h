@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -20,7 +21,6 @@ namespace simu5g {
 using namespace omnetpp;
 
 class LteRlcUmDataPdu;
-class LtePdcpUe;
 
 /**
  * The UE-specific version of Packet Flow Manager.
@@ -28,11 +28,11 @@ class LtePdcpUe;
 class PacketFlowObserverUe : public PacketFlowObserverBase
 {
     /*
-     * The node can have different active connections (LCID) at the same time, hence we need to
+     * The node can have different active connections (DRB ID) at the same time, hence we need to
      * maintain the status for each of them.
      */
     struct StatusDescriptor {
-        MacNodeId nodeId_; // destination node of this LCID
+        MacNodeId nodeId_; // destination node of this DRB ID
         std::map<unsigned int, PdcpStatus> pdcpStatus_; // a PDCP PDU can be fragmented into many RLC that could be sent and acknowledged at different times (this prevents early removal on acknowledgment)
         std::map<unsigned int, SequenceNumberSet> rlcPdusPerSdu_;  // for each RLC SDU, stores the RLC PDUs where the former was fragmented
         std::map<unsigned int, SequenceNumberSet> rlcSdusPerPdu_;  // for each RLC PDU, stores the included RLC SDUs
@@ -40,36 +40,36 @@ class PacketFlowObserverUe : public PacketFlowObserverBase
         std::vector<unsigned int> macPduPerProcess_;               // for each HARQ process, stores the included MAC PDU
     };
 
-    typedef std::map<LogicalCid, StatusDescriptor> ConnectionMap;
-    ConnectionMap connectionMap_; // LCID to the corresponding StatusDescriptor
+    typedef std::map<DrbKey, StatusDescriptor> ConnectionMap;
+    ConnectionMap connectionMap_; // bearer (peer node + DRB ID) to the corresponding StatusDescriptor
 
     Delay pdcpDelay;
 
   protected:
     void initialize(int stage) override;
 
-    void initPdcpStatus(StatusDescriptor *desc, unsigned int pdcp, unsigned int sduHeaderSize, simtime_t& arrivalTime);
-    // return true if a structure for this LCID is present
-    bool hasLcid(LogicalCid lcid) override;
-    // initialize a new structure for this LCID
-    void initLcid(LogicalCid lcid, MacNodeId nodeId) override;
-    // reset the structure for this LCID
-    void clearLcid(LogicalCid lcid) override;
+    virtual void initPdcpStatus(StatusDescriptor *desc, unsigned int pdcp, unsigned int sduHeaderSize, simtime_t& arrivalTime);
+    virtual void ensureMacPduMapping(MacNodeId peerId, const LteMacPdu *macPdu);
+    // return true if a structure for this DRB ID is present
+    bool hasDrbId(DrbKey drbKey) override;
+    // initialize a new structure for this DRB ID
+    void initDrbId(DrbKey drbKey, MacNodeId nodeId) override;
+    // reset the structure for this DRB ID
+    void clearDrbId(DrbKey drbKey) override;
     // reset structures for all connections
-    void clearAllLcid() override;
+    void clearAllDrbIds() override;
 
   public:
     void insertPdcpSdu(inet::Packet *pdcpPkt) override;
     void receivedPdcpSdu(inet::Packet *pdcpPkt) override { /*TODO*/ }
-    void insertRlcPdu(LogicalCid lcid, const inet::Ptr<LteRlcUmDataPdu> rlcPdu, RlcBurstStatus status) override;
-    void insertMacPdu(const inet::Ptr<const LteMacPdu> macPdu) override;
-    void macPduArrived(const inet::Ptr<const LteMacPdu> macPdu) override;
-    void discardMacPdu(const inet::Ptr<const LteMacPdu> macPdu) override;
-    void discardRlcPdu(LogicalCid lcid, unsigned int rlcSno, bool fromMac = false) override;
+    void insertRlcPdu(DrbKey drbKey, const LteRlcUmDataPdu *rlcPdu, RlcBurstStatus status) override;
+    void macPduArrived(MacNodeId peerId, const LteMacPdu *macPdu) override;
+    void discardMacPdu(MacNodeId peerId, const LteMacPdu *macPdu) override;
+    void discardRlcPdu(DrbKey drbKey, unsigned int rlcSno, bool fromMac = false) override;
 
-    DiscardedPkts getDiscardedPkt();
-    double getDelayStats();
-    void resetDelayCounter();
+    virtual DiscardedPkts getDiscardedPkt();
+    virtual double getDelayStats();
+    virtual void resetDelayCounter();
     virtual void clearStats();
 };
 

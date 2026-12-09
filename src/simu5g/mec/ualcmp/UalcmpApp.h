@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -45,6 +46,11 @@ class UalcmpApp : public MecServiceBase
         int connId;    // to retrieve the socket for the response
         unsigned int requestId;
         nlohmann::json appCont; // for POST the app context used in the request is sent back with new fields (according to the result)
+
+        friend std::ostream& operator<<(std::ostream& os, const LcmRequestStatus& e) {
+            os << "connId=" << e.connId << " requestId=" << e.requestId << " appCont=" << e.appCont;
+            return os;
+        }
     };
 
     inet::ModuleRefByPar<MecOrchestrator> mecOrchestrator_; // reference to the MecOrchestrator used to get AppList

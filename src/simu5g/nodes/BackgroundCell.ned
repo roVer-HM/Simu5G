@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -26,7 +27,7 @@ import simu5g.background.trafficGenerator.BackgroundTrafficGenerator;
 // transmission or reception of data packets to or from User Equipments (UEs).
 // Therefore, it is significantly more efficient from a simulation speed perspective.
 // To achieve this, it includes a ~BackgroundTrafficGenerator to customize the level of background
-// traffic to be simulated, a ~BackgroundChannelModel to configure channel parameters, and a
+// traffic to be simulated, a ~BackgroundCellChannelModel to configure channel parameters, and a
 // ~BackgroundScheduler that manages the allocation of time-frequency resources based on the traffic
 // generator.
 // Note that this module can generate interference on only one Component Carrier, as configured

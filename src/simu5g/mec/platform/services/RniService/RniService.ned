@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -25,15 +26,15 @@ simple RniService like IMecService, IApp
     parameters:
         int requestQueueSize = default(0);
         int subscriptionQueueSize = default(0);
-        string localAddress = default(""); // local address; may be left empty ("")
+        string localAddress = default(""); // Local address; may be left empty ("")
         int localPort = default(1000);     // localPort number to listen on
 
         double requestServiceTime @unit(s) = default(0.5us);
         double subscriptionServiceTime @unit(s) = default(0.5us);
 
         bool loadGenerator = default(false);
-        double betaa = default(0);  // used only if loadGenerator is true
-        int numBgApps = default(0); // used only if loadGenerator is true
+        double betaa = default(0);  // Used only if loadGenerator is true
+        int numBgApps = default(0); // Used only if loadGenerator is true
 
 
         string serverThreadClass = default("simu5g.mec.platform.services.base.SocketManager");

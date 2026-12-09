@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -20,11 +21,7 @@ using namespace omnetpp;
 * PUBLIC FUNCTIONS
 ********************/
 
-NrAmc::NrAmc(LteMacEnb *mac, Binder *binder, CellInfo *cellInfo, int numAntennas)
-    : LteAmc(mac, binder, cellInfo, numAntennas)
-{
-}
-
+Define_Module(NrAmc);
 
 unsigned int NrAmc::getSymbolsPerSlot(GHz carrierFrequency, Direction dir)
 {
@@ -243,11 +240,10 @@ NrMcsElem NrAmc::getMcsElemPerCqi(Cqi cqi, const Direction dir)
     NrMcsTable *mcsTable;
     if (dir == DL)
         mcsTable = &dlNrMcsTable_;
-    else if ((dir == UL) || (dir == D2D) || (dir == D2D_MULTI))
+    else if (dir == UL)
         mcsTable = &ulNrMcsTable_;
-    else {
-        throw cRuntimeError("NrAmc::getIMcsPerCqi(): Unrecognized direction");
-    }
+    else
+        mcsTable = getNrMcsTableForDirection(dir);
     CqiElem entry = mcsTable->getCqiElem(cqi);
     LteMod mod = entry.mod_;
     double rate = entry.rate_;
@@ -271,6 +267,11 @@ NrMcsElem NrAmc::getMcsElemPerCqi(Cqi cqi, const Direction dir)
 
     // Return the MCSElem found.
     return ret;
+}
+
+NrMcsTable *NrAmc::getNrMcsTableForDirection(Direction dir)
+{
+    throw cRuntimeError("NrAmc::getIMcsPerCqi(): Unrecognized direction");
 }
 
 } //namespace

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -9,15 +10,21 @@
 // and cannot be removed from it.
 //
 
+import inet.common.geometry.Geometry;
 import simu5g.stack.phy.packet.AirFrame;
 import simu5g.common.LteControlInfo;
 
 cplusplus {{
-#include "simu5g/common/LteCommon.h"  // for RemoteUnitPhyDataVector
 #include "simu5g/common/LteControlInfo.h"
 }}
 
 namespace simu5g;
+
+struct RemoteUnitPhyData
+{
+    int txPower;
+    inet::Coord m;
+}
 
 //
 // Represents a physical layer transmission frame that encapsulates various types of

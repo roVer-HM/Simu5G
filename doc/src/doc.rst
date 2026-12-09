@@ -9,6 +9,7 @@ References
    
    <ul>
       <li><a href="/neddoc" target="_blank">NED Documentation</a></li>
+      <li><a href="https://github.com/Unipisa/Simu5G/blob/master/WHATSNEW.md" target="_blank">Release Notes</a></li>
    </ul>
 
 User's Guide
@@ -18,6 +19,7 @@ User's Guide
    :maxdepth: 2
 
    users-guide/overview
+   users-guide/d2d
    users-guide/mec
    users-guide/emulation
    users-guide/emulation_openness

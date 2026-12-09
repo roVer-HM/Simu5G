@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -40,8 +41,8 @@ class LteSchedulerUeUl
     // Scheduled Bytes List
     LteMacScheduleList scheduledBytesList_;
 
-    // Inner Scheduler - defaults to Standard LCG
-    LcgScheduler lcgScheduler_;
+    // Inner Scheduler - created via LteMacUe::createLcgScheduler()
+    LcgScheduler *lcgScheduler_ = nullptr;
 
     // Carrier frequency handled by this scheduler
     GHz carrierFrequency_;
@@ -51,36 +52,30 @@ class LteSchedulerUeUl
     /* Performs the standard LCG scheduling algorithm
      * @returns reference to scheduling list
      */
-    LteMacScheduleList *schedule();
+    virtual LteMacScheduleList *schedule();
 
     /* After the scheduling, returns the amount of bytes
      * scheduled for each connection
      */
-    LteMacScheduleList *getScheduledBytesList();
+    virtual LteMacScheduleList *getScheduledBytesList();
+
+    /* After scheduling, returns the per-PDU payload sizes planned for an NR-SO
+     * connection (one SDU request per entry), or nullptr for LTE-FI connections.
+     */
+    const std::vector<unsigned int> *getScheduledSoPduSizes(MacCid cid) { return lcgScheduler_->getScheduledSoPduSizes(cid); }
 
     /*
      * Constructor
      */
     LteSchedulerUeUl(LteMacUe *mac, GHz carrierFrequency);
 
-    /**
-     * Copy constructor and operator=
-     */
-    LteSchedulerUeUl(const LteSchedulerUeUl& other) :
-        mac_(other.mac_),
-        scheduleList_(other.scheduleList_),
-        scheduledBytesList_(other.scheduledBytesList_),
-        lcgScheduler_(other.lcgScheduler_),
-        carrierFrequency_(other.carrierFrequency_)
-    {
-    }
-
-    LteSchedulerUeUl& operator=(const LteSchedulerUeUl& other);
+    LteSchedulerUeUl(const LteSchedulerUeUl& other) = delete;
+    LteSchedulerUeUl& operator=(const LteSchedulerUeUl& other) = delete;
 
     /*
      * Destructor
      */
-    ~LteSchedulerUeUl();
+    virtual ~LteSchedulerUeUl();
 };
 
 } //namespace

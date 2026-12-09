@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -27,7 +28,6 @@ class LteHarqBufferRx;
 class Binder;
 class FlowControlInfo;
 class LteMacBuffer;
-class PacketFlowObserverBase;
 
 /**
  * Map associating a nodeId with the corresponding TX H-ARQ buffer.
@@ -46,11 +46,28 @@ typedef std::map<MacNodeId, LteHarqBufferRx *> HarqRxBuffers;
  * corresponding virtual buffer pointer
  */
 typedef std::pair<MacCid, LteMacBuffer *> CidBufferPair;
-typedef std::pair<LteTrafficClass, CidBufferPair> LcgPair;
-typedef std::multimap<LteTrafficClass, CidBufferPair> LcgMap;
+typedef std::pair<Lcg, CidBufferPair> LcgPair;
+typedef std::multimap<Lcg, CidBufferPair> LcgMap;
+
+// The RLC/logical-channel configuration of one logical channel, as the configuring
+// entity (RRC) pushes it at bearer establishment via configureLogicalChannel().
+// Mirrors the info MAC gets from RLC-BearerConfig / mac-LogicalChannelConfig in
+// TS 38.331. One record per channel (MacCid = remote node + LCID), shared by the
+// outgoing and incoming direction.
+struct LogicalChannelConfig {
+    RlcMode rlcMode = UM;            // rlc-Config: TM, UM or AM
+    bool soFraming = false;             // wire format: false = LTE FI/concatenation (TS 36.322), true = NR SI/SO (TS 38.322)
+    unsigned int snFieldLength = 12;    // sn-FieldLength, in bits
+    Lcg lcg = Lcg(0);                   // logicalChannelGroup
+};
+
+inline std::ostream& operator<<(std::ostream& os, const LogicalChannelConfig& e) {
+    os << "rlcMode=" << e.rlcMode << " soFraming=" << e.soFraming
+       << " snFieldLength=" << e.snFieldLength << " lcg=" << e.lcg;
+    return os;
+}
 
 /**
- * @class LteMacBase
  * @brief MAC Layer
  *
  * This is the MAC layer of LTE Stack:
@@ -63,7 +80,13 @@ class LteMacBase : public cSimpleModule
 {
     friend class LteHarqBufferTx;
     friend class LteHarqBufferRx;
-    friend class LteHarqBufferTxD2D;
+    // LteHarqBufferRxD2D needs the protected sendLowerPackets() (like LteHarqBufferRx);
+    // LteHarqBufferTxD2D touches no protected LteMacBase member, so it is not a friend.
+    // This is one of the three places the core names a class from the D2D package (the
+    // other two are in LteSchedulerEnb.h, documented there). A name only: no include,
+    // no NED import, no type lookup, so the core still builds with Simu5G_D2D disabled.
+    // Dropping it would mean making sendLowerPackets() public, which would equally
+    // dissolve LteHarqBufferRx's grant -- a core decision, not a D2D one.
     friend class LteHarqBufferRxD2D;
 
   protected:
@@ -71,7 +94,6 @@ class LteMacBase : public cSimpleModule
     unsigned int totalOverflowedBytes_ = 0;
     static simsignal_t macBufferOverflowDlSignal_;
     static simsignal_t macBufferOverflowUlSignal_;
-    static simsignal_t macBufferOverflowD2DSignal_;
     static simsignal_t receivedPacketFromUpperLayerSignal_;
     static simsignal_t receivedPacketFromLowerLayerSignal_;
     static simsignal_t sentPacketToUpperLayerSignal_;
@@ -112,6 +134,7 @@ class LteMacBase : public cSimpleModule
     /// Mac Buffers maximum queue size
     unsigned int queueSize_;
 
+  public:
     /*
      * Outgoing connection information structure
      * Consolidates connection descriptor, real buffer, and virtual buffer
@@ -125,6 +148,7 @@ class LteMacBase : public cSimpleModule
         OutgoingConnectionInfo(const FlowDescriptor& info, LteMacQueue *q, LteMacBuffer *buf) : flowInfo(info), queue(q), buffer(buf) {}
     };
 
+  protected:
     /// Consolidated outgoing connection information (replaces mbuf_, macBuffers_, and connDesc_)
     std::map<MacCid, OutgoingConnectionInfo> connDescOut_;
 
@@ -142,6 +166,10 @@ class LteMacBase : public cSimpleModule
      */
     std::map<MacCid, FlowDescriptor> connDescIn_;
 
+    /// Per-channel RLC/logical-channel configuration pushed by the configuring entity
+    /// (RRC) at bearer establishment; shared by the outgoing and incoming direction.
+    std::map<MacCid, LogicalChannelConfig> lcConfig_;
+
     /* LCG to CID and buffers map - used for supporting LCG - based scheduler operations
      * TODO: delete/update entries on handover
      */
@@ -157,16 +185,24 @@ class LteMacBase : public cSimpleModule
     std::map<MacNodeId, simtime_t> resetHarq_;
 
     // reference to the phy layer
-    opp_component_ptr<LtePhyBase> phy_;
+    opp_component_ptr<PhyBase> phy_;
 
-    // @author Alessandro Noferi
-    // reference to the packetFlowObserver
-    inet::ModuleRefByPar<PacketFlowObserverBase> packetFlowObserver_;
+    // signals for PacketFlowObserver
+    static simsignal_t macPduAckedSignal_;
+    static simsignal_t macPduDiscardedSignal_;
+    static simsignal_t rlcPduDiscardedSignal_;
+    static simsignal_t grantSentSignal_;
+    static simsignal_t ulMacPduArrivedSignal_;
 
     // support to different numerologies
     struct NumerologyPeriodCounter {
         unsigned int max;
         unsigned int current;
+
+        friend std::ostream& operator<<(std::ostream& os, const NumerologyPeriodCounter& e) {
+            os << "max=" << e.max << " current=" << e.current;
+            return os;
+        }
     };
     std::map<NumerologyIndex, NumerologyPeriodCounter> numerologyPeriodCounter_;
 
@@ -186,7 +222,7 @@ class LteMacBase : public cSimpleModule
   protected:
 
     unsigned int getNumerologyPeriodCounter(NumerologyIndex index) { return numerologyPeriodCounter_[index].current; }
-    void decreaseNumerologyPeriodCounter();
+    virtual void decreaseNumerologyPeriodCounter();
 
   public:
 
@@ -203,6 +239,15 @@ class LteMacBase : public cSimpleModule
      */
     virtual void deleteQueues(MacNodeId nodeId);
 
+    /**
+     * Tear down all MAC/HARQ/connection state for a node after an RLC-detected
+     * radio link failure (TS 38.322 5.3.2 / TS 36.322 5.2.1: indicate max
+     * retransmissions to upper layers). Marks HARQ reset so any in-flight
+     * feedback for the node is dropped this TTI (isHarqReset()), then calls the
+     * (virtual) deleteQueues(). Driven by BearerManagement::handleRadioLinkFailure.
+     */
+    virtual void deleteQueuesRadioLinkFailure(MacNodeId nodeId);
+
     //* public utility function - drops ownership of an object
     void dropObj(cOwnedObject *obj)
     {
@@ -216,6 +261,33 @@ class LteMacBase : public cSimpleModule
     }
 
     /*
+     * DRB ID <-> LCID mapping
+     *
+     * In the current implementation, DRB IDs (used in PDCP/RLC) map 1:1 to
+     * Logical Channel IDs (used in MAC). These methods make the mapping explicit.
+     */
+
+    /**
+     * Maps a DRB ID to the corresponding Logical Channel ID.
+     * Currently a 1:1 mapping.
+     */
+    LogicalCid drbIdToLcid(DrbId drbId) { return LogicalCid(num(drbId)); }
+
+    /**
+     * Maps a Logical Channel ID to the corresponding DRB ID.
+     * Currently a 1:1 mapping.
+     */
+    DrbId lcidToDrbId(LogicalCid lcid) { return DrbId(num(lcid)); }
+
+    /**
+     * Extracts a MacCid from FlowControlInfo.
+     * Converts DrbId (from PDCP/RLC) to LogicalCid (MAC layer).
+     */
+    virtual MacCid ctrlInfoToMacCid(const FlowControlInfo *info) {
+        return MacCid(ctrlInfoToUeId(info), drbIdToLcid(info->getDrbId()));
+    }
+
+    /*
      * Getters
      */
 
@@ -224,7 +296,7 @@ class LteMacBase : public cSimpleModule
         return ttiPeriod_;
     }
 
-    LtePhyBase *getPhy()
+    PhyBase *getPhy()
     {
         return phy_;
     }
@@ -255,7 +327,7 @@ class LteMacBase : public cSimpleModule
         return getActiveConnectionCids();
     }
 
-    // Returns Traffic Class to cid mapping
+    // Returns the LCG-to-cid mapping
     const LcgMap& getLcgMap()
     {
         return lcgMap_;
@@ -308,6 +380,18 @@ class LteMacBase : public cSimpleModule
         return &harqRxBuffers_[carrierFrequency];
     }
 
+    // Returns the outgoing connection information map (for iteration)
+    const std::map<MacCid, OutgoingConnectionInfo>& getOutgoingConnectionInfoMap() const
+    {
+        return connDescOut_;
+    }
+
+    // Returns the incoming connection descriptor map (for iteration)
+    const std::map<MacCid, FlowDescriptor>& getIncomingConnectionInfoMap() const
+    {
+        return connDescIn_;
+    }
+
     // Returns number of Harq Processes
     unsigned int harqProcesses() const
     {
@@ -317,11 +401,6 @@ class LteMacBase : public cSimpleModule
     RanNodeType getNodeType()
     {
         return nodeType_;
-    }
-
-    virtual bool isD2DCapable()
-    {
-        return false;
     }
 
     // check whether HARQ processes have been aborted during this TTI
@@ -334,13 +413,27 @@ class LteMacBase : public cSimpleModule
         return false;
     }
 
-    void unregisterHarqBufferRx(MacNodeId nodeId);
+    // record that HARQ processes for the given node have been aborted during this TTI (e.g., D2D mode switch)
+    void recordHarqReset(MacNodeId srcId)
+    {
+        resetHarq_[srcId] = NOW;
+    }
+
+    virtual void unregisterHarqBufferRx(MacNodeId nodeId);
+
+    /**
+     * sendUpperPackets() is used
+     * to send packets to upper layer
+     *
+     * @param pkt Packet to send
+     */
+    virtual void sendUpperPackets(cPacket *pkt);
 
     // visualization
     void refreshDisplay() const override;
 
-    void recordHarqErrorRate(unsigned int sample, Direction dir);
-    double getHarqErrorRate(Direction dir);
+    virtual void recordHarqErrorRate(unsigned int sample, Direction dir);
+    virtual double getHarqErrorRate(Direction dir);
 
     /*
      * @author Alessandro Noferi
@@ -348,10 +441,8 @@ class LteMacBase : public cSimpleModule
      * methods called by mac layer and the HarqBuffers to notify
      * MAC pdus events to packetFlowObserver
      */
-    virtual void insertMacPdu(const inet::Packet *macPdu);
-    virtual void harqAckToFlowObserver(inet::Ptr<const UserControlInfo> lteInfo, inet::Ptr<const LteMacPdu> macPdu);
+    virtual void harqAckToFlowObserver(const inet::Packet *macPdu);
     virtual void discardMacPdu(const inet::Packet *macPdu);
-    virtual void discardRlcPdu(inet::IntrusivePtr<const UserControlInfo> lteInfo, unsigned int rlcSno);
 
   protected:
 
@@ -394,15 +485,7 @@ class LteMacBase : public cSimpleModule
      *
      * @param pkt Packet to send
      */
-    void sendLowerPackets(cPacket *pkt);
-
-    /**
-     * sendUpperPackets() is used
-     * to send packets to upper layer
-     *
-     * @param pkt Packet to send
-     */
-    void sendUpperPackets(cPacket *pkt);
+    virtual void sendLowerPackets(cPacket *pkt);
 
     /*
      * Functions to be redefined by derived classes
@@ -428,16 +511,42 @@ class LteMacBase : public cSimpleModule
     virtual void deleteOutgoingConnection(MacCid cid);
 
     /**
+     * clearOutgoingConnectionBuffers() empties the MAC queues and virtual buffers
+     * for a given CID without destroying the connection. Used during D2D mode switch
+     * to preserve the connection for potential mode switch back.
+     */
+    virtual void clearOutgoingConnectionBuffers(MacCid cid);
+
+    /**
      * createIncomingConnection() registers an incoming connection for a given CID
      * if it doesn't already exist
      */
     virtual void createIncomingConnection(MacCid cid, const FlowDescriptor& connInfo);
 
     /**
-     * createIncomingConnection() registers an incoming connection for a given CID
-     * if it doesn't already exist
+     * configureLogicalChannel() records the RLC/logical-channel configuration of a
+     * channel (MacCid = remote node + LCID), as pushed by the configuring entity (RRC)
+     * at bearer establishment. Upsert: re-establishment re-pushes the same values.
      */
-    virtual bool hasIncomingConnection(MacCid cid);
+    virtual void configureLogicalChannel(MacCid cid, const LogicalChannelConfig& cfg);
+
+    /**
+     * findLogicalChannelConfig() returns the configuration pushed for a channel,
+     * or nullptr if the channel has none (e.g. a configured bearer that is not
+     * established yet).
+     */
+    const LogicalChannelConfig *findLogicalChannelConfig(MacCid cid) const
+    {
+        auto it = lcConfig_.find(cid);
+        return it != lcConfig_.end() ? &it->second : nullptr;
+    }
+
+    /**
+     * getLogicalChannelConfig() returns the configuration pushed for a channel.
+     *
+     * @throw cRuntimeError if the channel has no configuration (a push path was missed)
+     */
+    const LogicalChannelConfig& getLogicalChannelConfig(MacCid cid) const;
 
   protected:
     /**
@@ -482,10 +591,17 @@ class LteMacBase : public cSimpleModule
     virtual void updateUserTxParam(cPacket *pkt) = 0;
 
     /// Upper Layer Handler
-    void fromRlc(cPacket *pkt);
+    virtual void fromRlc(cPacket *pkt);
 
     /// Lower Layer Handler
     virtual void fromPhy(cPacket *pkt);
+
+    /// Factory for the RX HARQ buffer created upon first reception from a node.
+    /// The base implementation supports the DL and UL directions only.
+    virtual LteHarqBufferRx *createRxHarqBuffer(MacNodeId src, const UserControlInfo *userInfo);
+
+    /// Records the buffer-overflow statistic for a dropped packet of the given direction.
+    virtual void recordBufferOverflow(Direction dir, double sample);
 };
 
 } //namespace

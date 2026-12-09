@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -13,7 +14,7 @@
 #define _LTE_LTEMACUE_H_
 
 #include "simu5g/stack/mac/LteMacBase.h"
-#include "simu5g/stack/phy/LtePhyBase.h"
+#include "simu5g/stack/phy/PhyBase.h"
 #include "simu5g/stack/mac/buffer/harq/LteHarqBufferTx.h"
 #include "simu5g/stack/phy/feedback/LteFeedback.h"
 
@@ -23,8 +24,9 @@ using namespace omnetpp;
 
 class LteSchedulingGrant;
 class LteSchedulerUeUl;
+class LcgScheduler;
 class Binder;
-class LteChannelModel;
+class ChannelModelBase;
 
 class LteMacUe : public LteMacBase
 {
@@ -34,6 +36,11 @@ class LteMacUe : public LteMacBase
 
     // one per carrier
     std::map<GHz, LteSchedulerUeUl *> lcgScheduler_;
+
+    // NR-SO: per-cid continuation state of each SO connection's front SDU, SHARED across
+    // the per-carrier UL schedulers (they all drain the same RLC TX buffer), so a carrier
+    // sees segmentation done by another carrier and reserves the matching header.
+    std::map<MacCid, bool> soFrontIsContinuation_;
 
     // configured grant - one for each codeword
     std::map<GHz, inet::IntrusivePtr<const LteSchedulingGrant>> schedulingGrant_;
@@ -53,22 +60,23 @@ class LteMacUe : public LteMacBase
 
     bool debugHarq_ = false;
 
-    // RAC Handling variables
-
-    bool racRequested_ = false;
-    unsigned int racBackoffTimer_ = 0;
+    // RAC and BSR configuration
+    // TODO adjust C++ names to match NED parameter names
+    int numPreambles_ = 64;
     unsigned int maxRacTryouts_ = 0;
-    unsigned int currentRacTry_ = 0;
     unsigned int minRacBackoff_ = 0;
     unsigned int maxRacBackoff_ = 0;
+    unsigned int raRespWinStart_ = 0;
+    unsigned int bsrRtxTimerStart_ = 0;
 
+    // RAC handling state
+    bool racRequested_ = false;
+    unsigned int racBackoffTimer_ = 0;
+    unsigned int currentRacTry_ = 0;
     unsigned int raRespTimer_ = 0;
-    unsigned int raRespWinStart_ = 3;
-
-    unsigned int bsrRtxTimer_ = 0;
-    unsigned int bsrRtxTimerStart_ = 40;
 
     // BSR handling
+    unsigned int bsrRtxTimer_ = 0;
     bool bsrTriggered_ = false;
 
     /**
@@ -105,6 +113,97 @@ class LteMacUe : public LteMacBase
      * containing the size of its buffer (for that CID)
      */
     void macPduMake(MacCid cid = MacCid()) override;
+
+    /// Factory for the TX HARQ buffer created upon first transmission towards a node.
+    /// The base implementation supports the UL direction only (buffer paired with the serving cell's MAC).
+    virtual LteHarqBufferTx *createTxHarqBuffer(MacNodeId destId, Direction dir);
+
+    /// Whether a BSR is waiting to be sent (checked in macPduMake() before appending a BSR control element).
+    virtual bool isBsrPending() const { return bsrTriggered_; }
+
+    /// Whether any connection has data waiting for a grant (in its virtual buffer).
+    virtual bool hasBacklog() const;
+
+    /// The buffer occupancy a BSR reports: every UL connection's virtual-buffer
+    /// backlog plus, per connection with backlog, its RLC header. Used by both
+    /// reporting paths (the standalone BSR-only PDU and the piggybacked control
+    /// element), which must agree on what "the UE's backlog" means.
+    virtual int64_t computeUlBsrSize() const;
+
+    /// The per-LCG split of computeUlBsrSize(): sizes[g] is the backlog of the UL
+    /// connections in logical channel group g, RLC headers included per connection
+    /// with backlog. The groups sum to computeUlBsrSize().
+    virtual void computeUlBsrSizes(int64_t sizes[NUM_LCGS]) const;
+
+    /// The backlog one outgoing connection contributes to a buffer status report:
+    /// its virtual-buffer occupancy plus the RLC header the requested grant also
+    /// has to cover (reporting the bare occupancy would ask for systematically
+    /// undersized grants), or zero when the connection is idle -- an idle
+    /// connection needs no grant, its header included. Direction-agnostic: which
+    /// connections belong in a report is the caller's question.
+    virtual int64_t computeConnectionBacklog(MacCid cid) const;
+
+    /// Fills a BSR control element: timestamp, per-LCG sizes, and their total.
+    virtual void fillBsr(MacBsr *bsr) const;
+
+    // ---- macPduMake() seams ----
+    // macPduMake() is shared by every UE MAC (LTE, NR and the D2D mixin); the
+    // points where those differ are the virtuals below. Each default is the plain
+    // LTE UE's behavior.
+
+    /// Builds a standalone BSR-only PDU when a grant arrives with an empty schedule
+    /// list, and returns whether it did; if so, macPduMake() skips the SDU loop.
+    /// This is what handleSelfMessage() calls macPduMake() for in that situation.
+    virtual bool buildStandaloneBsr();
+
+    /// The destination of an UL MAC PDU carrying this connection. Needed before the
+    /// PDU exists, since it keys macPduList_. At an LTE UE it is always the cell.
+    virtual MacNodeId pduDestId(MacCid destCid) { return getMacCellId(); }
+
+    /// Whether a schedule-list entry that carries no SDUs should be skipped.
+    virtual bool shouldSkipScheduleEntry(unsigned int sduPerCid) const { return false; }
+
+    /// Creates an UL MAC PDU and fills in its control info.
+    virtual inet::Packet *createUlMacPdu(MacCid destCid, GHz carrierFreq, MacNodeId destId);
+
+    /// Appends a BSR control element reporting the UE's uplink backlog (fillBsr())
+    /// to the MAC PDU and resets the BSR trigger state. Returns the total the
+    /// report states, so a caller that needs it reads what was reported instead of
+    /// computing the backlog a second time. Called from macPduMake() when
+    /// isBsrPending().
+    virtual int64_t appendBsr(inet::Ptr<LteMacPdu> macPdu);
+
+    /// Whether it is this carrier's turn in the current TTI. The LTE MAC serves
+    /// every carrier every TTI; the NR MAC overrides this with the numerology
+    /// period check.
+    virtual bool isCarrierActive(GHz carrierFrequency) { return true; }
+
+    /// H-ARQ TX unit reservation policy used by macPduMake(): the LTE MAC uses
+    /// the synchronous current process; the NR MAC picks the first available one.
+    virtual UnitList reserveTxHarqUnits(LteHarqBufferTx *txBuf, Direction dir);
+
+    /// Whether the carrier's UL grant is unusable for a new transmission because
+    /// the H-ARQ TX buffer toward the cell has no empty process for it (reserveTxHarqUnits()).
+    /// The UE then requests no data from RLC for that carrier, and the grant goes
+    /// unused. A D2D grant is not checked.
+    virtual bool isUlGrantBlockedByHarq(GHz carrierFrequency);
+
+    /// end-of-main-loop purge of corrupted PDUs from the RX H-ARQ buffers
+    /// (default: none; the D2D MAC purges its DL buffer only, so that mirror
+    /// buffers for D2D communication stay intact)
+    virtual void purgeRxHarqBuffers() {}
+
+    // Scheduling bookkeeping: true when no carrier produced a schedule this TTI.
+    // Written at the top of the UL scheduling block in every UE main loop (LTE, NR
+    // and D2D) and read only downstream of that write: directly below it, and from
+    // macPduMake(), whose only two call sites are that same block and the
+    // all-SDUs-arrived path, which is reachable only via the macSduRequest() in it.
+    // The initial value is therefore inert -- verified by running the full suite
+    // with it set to true, which reproduced every fingerprint. It is initialized
+    // anyway: reading an indeterminate bool is UB the moment that dominance is
+    // broken, and false keeps a UE that ever got there on the normal SDU-request
+    // path instead of emitting a spurious BSR.
+    bool emptyScheduleList_ = false;
 
     /**
      * macPduUnmake() extracts SDUs from a received MAC
@@ -153,15 +252,22 @@ class LteMacUe : public LteMacBase
     LteMacUe();
     ~LteMacUe() override;
 
+    // NR-SO: per-cid front-SDU continuation state, shared across the per-carrier UL
+    // schedulers so they agree with the single shared RLC TX buffer.
+    std::map<MacCid, bool>& getSoContinuationMap() { return soFrontIsContinuation_; }
+
+    /// Factory for the LCG scheduler used by this UE's uplink scheduler (LteSchedulerUeUl).
+    virtual LcgScheduler *createLcgScheduler();
+
     /*
-     * Access scheduling grant
-     */
-    inline const LteSchedulingGrant *getSchedulingGrant(GHz carrierFrequency) const
-    {
-        if (schedulingGrant_.find(carrierFrequency) == schedulingGrant_.end())
-            return nullptr;
-        return schedulingGrant_.at(carrierFrequency).get();
-    }
+ * Access scheduling grant
+ */
+inline const LteSchedulingGrant *getSchedulingGrant(GHz carrierFrequency) const
+{
+    if (schedulingGrant_.find(carrierFrequency) == schedulingGrant_.end())
+        return nullptr;
+    return schedulingGrant_.at(carrierFrequency).get();
+}
 
     /*
      * Access current H-ARQ pointer
@@ -179,12 +285,20 @@ class LteMacUe : public LteMacBase
         return bsrTriggered_;
     }
 
+    /*
+     * Cancel a pending buffer status report trigger
+     */
+    void cancelBsr()
+    {
+        bsrTriggered_ = false;
+    }
+
     /* utility functions used by LCP scheduler
      * <cid> and <priority> are returned by reference
      * @return true if at least one backlogged connection exists
      */
-    bool getHighestBackloggedFlow(MacCid& cid, unsigned int& priority);
-    bool getLowestBackloggedFlow(MacCid& cid, unsigned int& priority);
+    virtual bool getHighestBackloggedFlow(MacCid& cid, unsigned int& priority);
+    virtual bool getLowestBackloggedFlow(MacCid& cid, unsigned int& priority);
 
     /**
      * deleteQueues() must be called on handover

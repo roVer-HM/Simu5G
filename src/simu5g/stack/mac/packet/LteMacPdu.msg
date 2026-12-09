@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -12,6 +13,7 @@
 import inet.common.INETDefs;
 import inet.common.packet.chunk.Chunk;
 import inet.common.packet.Packet;
+import simu5g.common.LteCommon;
 
 cplusplus {{
 namespace simu5g {
@@ -47,7 +49,7 @@ class LteMacPdu extends inet::FieldsChunk
     int64_t macPduLength_ = 0;
 
     // LCID for each SDU (same array size as sdu[])
-    int8_t lcid[];
+    LogicalCid lcid[];
 
     // List Of MAC SDUs
     inet::Packet* sdu[] @owned @getter(getSduPtr);
@@ -70,17 +72,19 @@ cplusplus(LteMacPdu) {{
      * in back position
      *
      * @param pkt packet to store
+     * @param lcid logical channel ID for this SDU
      */
-    virtual void pushSdu(Packet *pkt);
+    virtual void pushSdu(Packet *pkt, LogicalCid lcid);
 
     /**
      * popSdu() pops a packet from the front of
      * the SDU list and drops ownership before
      * returning it
      *
+     * @param lcid output parameter for the logical channel ID
      * @return popped packet
      */
-    virtual Packet* popSdu();
+    virtual Packet* popSdu(LogicalCid& lcid);
 
     /**
      * hasSdu() verifies if there are other
@@ -163,5 +167,6 @@ class MacControlElement extends cObject
 //
 class MacBsr extends MacControlElement
 {
-    int size;
+    int size;       // total queued bytes across the reported groups
+    int lcgSize[];  // per-LCG queued bytes (uplink reports; empty for D2D-typed reports)
 }

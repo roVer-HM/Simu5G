@@ -1,6 +1,9 @@
 //
 //                           Simu5G
 //
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
+//
 // This file is part of a software released under the license included in file
 // "license.pdf". This license can be also found at http://www.ltesimulator.com/
 // The above file and the present reference are part of the software itself,
@@ -11,6 +14,8 @@ package simu5g.nodes;
 
 import inet.applications.contract.IApp;
 import inet.common.MessageDispatcher;
+import simu5g.stack.ICellularNic;
+import simu5g.x2.LteX2App;
 import inet.linklayer.ppp.PppInterface;
 import inet.mobility.static.StationaryMobility;
 import inet.networklayer.common.InterfaceTable;
@@ -19,12 +24,9 @@ import inet.transportlayer.sctp.Sctp;
 import inet.transportlayer.tcp.Tcp;
 import inet.transportlayer.udp.Udp;
 import simu5g.common.cellInfo.CellInfo;
-import simu5g.corenetwork.gtp.GtpUser;
 import simu5g.corenetwork.gtp.GtpUserX2;
 import simu5g.corenetwork.statsCollector.IStatsCollector;
-import simu5g.corenetwork.trafficFlowFilter.TrafficFlowFilter;
-import simu5g.stack.ICellularNic;
-import simu5g.x2.LteX2App;
+import simu5g.corenetwork.userPlaneRelay.UserPlaneRelay;
 
 //
 // Models an evolved Node B (eNB) of a 4G LTE network. It is a specialized device equipped
@@ -35,8 +37,9 @@ import simu5g.x2.LteX2App;
 // received from the core network are detunneled and sent to the appropriate destination UE.
 // In addition to the 4G NIC, this compound module includes a configurable number of wired interfaces
 // to connect with routers of the core network or directly to the ~PgwStandard module, which serves
-// as the IP module to perform forwarding, and the ~GtpUser module that handles GTP (de)tunneling. The latter
-// utilizes the ~TrafficFlowFilter module to classify incoming packets and determine the next hop.
+// as the IP module to perform forwarding, and the ~UserPlaneRelay that relays between the NIC and the GTP
+// tunnels: its ~TrafficFlowFilter classifies incoming packets and determines the next hop, and its ~GtpUser
+// handles GTP (de)tunneling.
 // Furthermore, it features a configurable number of ~LteX2App modules to facilitate peer-to-peer communications with
 // other eNodeBs within the same LTE network.
 //
@@ -45,15 +48,17 @@ module eNodeB
     parameters:
         @networkNode;
         @labels(node,ethernet-node,wireless-node);
-        @display("i=device/antennatower;bgb=1260,600");
-        @figure[applicationLayer](type=rectangle; pos=250,6; size=1000,130; lineColor=#808080; cornerRadius=5; fillColor=#ffff00; fillOpacity=0.1);
-        @figure[applicationLayer.title](type=text; pos=1245,11; anchor=ne; text="application layer");
-        @figure[transportLayer](type=rectangle; pos=250,156; size=1000,130; fillColor=#ff0000; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
-        @figure[transportLayer.title](type=text; pos=1245,161; anchor=ne; text="transport layer");
-        @figure[networkLayer](type=rectangle; pos=250,306; size=1000,130; fillColor=#00ff00; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
-        @figure[networkLayer.title](type=text; pos=1245,311; anchor=ne; text="network layer");
-        @figure[linkLayer](type=rectangle; pos=250,456; size=1000,130; fillColor=#0000ff; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
-        @figure[linkLayer.title](type=text; pos=1245,461; anchor=ne; text="link layer");
+        @display("i=device/antennatower;bgb=1500,600");
+        @figure[applicationLayer](type=rectangle; pos=250,6; size=800,130; lineColor=#808080; cornerRadius=5; fillColor=#ffff00; fillOpacity=0.1);
+        @figure[applicationLayer.title](type=text; pos=1045,11; anchor=ne; text="application layer");
+        @figure[transportLayer](type=rectangle; pos=250,156; size=800,130; fillColor=#ff0000; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
+        @figure[transportLayer.title](type=text; pos=1045,161; anchor=ne; text="transport layer");
+        @figure[networkLayer](type=rectangle; pos=250,306; size=800,130; fillColor=#00ff00; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
+        @figure[networkLayer.title](type=text; pos=1045,311; anchor=ne; text="network layer");
+        @figure[linkLayer](type=rectangle; pos=250,456; size=800,130; fillColor=#0000ff; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
+        @figure[linkLayer.title](type=text; pos=1045,461; anchor=ne; text="link layer");
+        @figure[radioInterface](type=rectangle; pos=1075,456; size=400,130; fillColor=#00ffff; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
+        @figure[radioInterface.title](type=text; pos=1470,461; anchor=ne; text="radio interface");
         @figure[submodules];
         @statistic[posX](source="xCoord(mobilityPos(mobilityStateChanged))"; record=vector?);
         @statistic[posY](source="yCoord(mobilityPos(mobilityStateChanged))"; record=vector?);
@@ -67,6 +72,10 @@ module eNodeB
         int macCellId = default(macNodeId);
         double txPower @unit(mw) = default(100mw);
 
+        //# D2D support: selects the D2D-capable NIC variant (see the cellularNic submodule).
+        //# An explicit cellularNic.typename in the ini file still overrides this.
+        bool hasD2D = default(false);
+
         //# Network Layer specs
         bool hasIpv4 = default(true);
         bool hasIpv6 = default(false);
@@ -77,8 +86,8 @@ module eNodeB
         **.cellInfoModule = default(absPath(".cellInfo"));
 
         //# Apps
-        int numApps = default(0);     // no of apps.
-        int numX2Apps = default(0);   // no of X2 apps. Specify the app types in INI file with x2App[0..1].typename="X2AppClient" syntax
+        int numApps = default(0);     // Number of apps
+        int numX2Apps = default(0);   // Number of X2 apps; set their types in the ini file, e.g. x2App[0..1].typename="X2AppClient"
 
         //# Transport layer
         bool hasUdp = true;
@@ -86,24 +95,24 @@ module eNodeB
         bool hasSctp = true;
 
         //# MEC support
-        string mecHost = default("");		// symbolic name of the connected MEHost in the Network
+        string mecHost = default("");		// Symbolic name of the connected MEHost in the Network
 
         //# @author Alessandro Noferi
         bool hasRniSupport = default(false);
 
-        //# use it in case of emulation
+        //# Use it in case of emulation
         string extMeAppsAddress = default(""); // Address of the external MeApp IP/mask
-        //# Plmn params (used by RNI Service in EnodeBStatsCollector)
+        //# PLMN params (used by RNI Service in EnodeBStatsCollector)
         string mcc = default("001"); // Test network
         string mnc = default("01");  // Test network
 
     gates:
-        inout ppp @loose;         // connection to the Core Network
-        input radioIn @directIn;  // connection to the radio interface
-        inout x2[];               // connection to the X2 interface
+        inout ppp @loose;         // Connection to the Core Network
+        input radioIn @directIn;  // Connection to the radio interface
+        inout x2[];               // Connection to the X2 interface
 
         //# MEC support
-        inout pppMEHost @loose;		// connection to the GtpEndpoint module inside MEHost
+        inout pppMEHost @loose;		// Connection to the GtpEndpoint module inside MEHost
 
     submodules:
         interfaceTable: InterfaceTable {
@@ -120,33 +129,34 @@ module eNodeB
         }
 
         collector: <default("BaseStationStatsCollector")> like IStatsCollector if hasRniSupport {
-            @display("p=50,275;is=s");
+            @display("p=110,430;is=s");
         }
 
         //#
         //# cellularNic modules
         //#
-        cellularNic: <default("LteNicEnb")> like ICellularNic {
+        cellularNic: <default(hasD2D ? "LteNicEnbD2D" : "LteNicEnb")> like ICellularNic {
             parameters:
-                @display("p=433,520");
+                @display("p=1275,520");
                 nodeType = parent.nodeType;
+                rrc.connectionControl.gateway = parent.gateway;
         }
 
         pppIf: PppInterface {
             parameters:
-                @display("p=824,519");
+                @display("p=700,520");
         }
 
         x2ppp[sizeof(x2)]: PppInterface {
             parameters:
-                @display("p=980,519");
+                @display("p=850,520,row,100");
         }
 
         //#
         //# Mec interface
         //#
         pppMEHostIf: PppInterface {
-            @display("p=657,519");
+            @display("p=550,520");
         }
 
         //#
@@ -154,11 +164,11 @@ module eNodeB
         //#
         ipv4: <default("Ipv4NetworkLayer")> like INetworkLayer if hasIpv4 {
             parameters:
-                @display("p=494,372;q=queue");
+                @display("p=525,371;q=queue");
         }
         ipv6: <default("Ipv6NetworkLayer")> like INetworkLayer if hasIpv6 {
             parameters:
-                @display("p=657,374;q=queue");
+                @display("p=775,371;q=queue");
         }
 
         //#
@@ -167,61 +177,63 @@ module eNodeB
 		// =============== Udp ============== //
         app[numApps]: <> like IApp {
             parameters:
-                @display("p=748,75,row,140");
+                @display("p=325,95,row,150");
         }
         udp: Udp {
             parameters:
-                @display("p=682,212");
+                @display("p=650,221");
         }
         tcp: Tcp if hasTcp {
             parameters:
-                @display("p=963,212");
+                @display("p=900,221");
         }
 
 	    // =============== X2AP ============== //
         x2App[numX2Apps]: LteX2App {
             parameters:
-                @display("p=371,75,row");
+                @display("p=625,68,row,150");
         }
         sctp: Sctp {
             parameters:
-                @display("p=494,211");
+                @display("p=400,221");
         }
 
 	    // message dispatcher for SAP between application and transport layer
         at: MessageDispatcher {
             parameters:
-                @display("p=750,146;b=1000,5,,,,1");
+                @display("p=650,146;b=800,5,,,,1");
         }
         // message dispatcher for SAP between transport and network layer
         tn: MessageDispatcher {
             parameters:
-                @display("p=750,300;b=1000,5,,,,1");
+                @display("p=650,296;b=800,5,,,,1");
         }
         // message dispatcher for SAP to link layer
         nl: MessageDispatcher {
             parameters:
-                @display("p=750,446;b=1000,5,,,,1");
+                interfaceMapping = parent.hasIpv6 ? {"cellular": "cellularNdSink"} : {};  // WORKAROUND, see ~CellularNicNdSink
+                @display("p=650,446;b=800,5,,,,1");
+        }
+        // WORKAROUND: takes the IPv6 Neighbor Discovery the network layer sends to the cellular NIC
+        cellularNdSink: CellularNicNdSink if hasIpv6 {
+            parameters:
+                @display("p=400,520");
         }
 
         //#
         //# Modules for connecting to the core network and X2
         //#
-        trafficFlowFilter: TrafficFlowFilter {
+        relay: UserPlaneRelay {
             parameters:
-                @display("p=1172,372");
+                @display("p=975,95");
                 ownerType = parent.nodeType;
-        }
-        gtpUser: GtpUser {
-            parameters:
-                @display("p=1041,372");
-                ipOutInterface = "cellular";
                 gateway = parent.gateway;
+                mecHost = parent.mecHost;
         }
 
         gtpUserX2: GtpUserX2 {
             parameters:
-                @display("p=900,372");
+                @display("p=875,40");
         }
 
     connections allowunconnected:
@@ -248,17 +260,17 @@ module eNodeB
         }
 
         //#
-        //# Connections to the core network
+        //# User plane: the cellular NIC is wired to the tunnel endpoint directly, the
+        //# base station does not IP-route the UEs' traffic
         //#
-        nl.in++ <-- gtpUser.pppGate;
-        trafficFlowFilter.gtpUserGateOut --> gtpUser.trafficFlowFilterGate;
-        trafficFlowFilter.internetFilterGateIn <-- nl.out++;
-        gtpUser.socketOut --> at.in++;
-        gtpUser.socketIn <-- at.out++;
+        cellularNic.upperLayerOut --> { @display("m=v,h"); } --> relay.userDataIn;
+        relay.userDataOut --> { @display("m=h,v"); } --> cellularNic.upperLayerIn;
+        relay.socketOut --> at.in++;
+        relay.socketIn <-- at.out++;
 
 	    //# GTPUserX2 connections
-        gtpUserX2.lteStackOut --> cellularNic.x2$i++;
-        gtpUserX2.lteStackIn <-- cellularNic.x2$o++;
+        gtpUserX2.lteStackOut --> { @display("m=h,v"); } --> cellularNic.x2$i++;
+        cellularNic.x2$o++ --> { @display("m=v,h"); } --> gtpUserX2.lteStackIn;
         gtpUserX2.socketOut --> at.in++;
         gtpUserX2.socketIn <-- at.out++;
 
@@ -268,13 +280,13 @@ module eNodeB
             x2App[i].sctpIn[0] <-- at.out++;
             x2App[i].sctpOut[1] --> at.in++;
             x2App[i].sctpIn[1] <-- at.out++;
-            x2App[i].x2ManagerIn <-- cellularNic.x2$o++;
-            x2App[i].x2ManagerOut --> cellularNic.x2$i++;
+            cellularNic.x2$o++ --> { @display("m=v,h"); } --> x2App[i].x2ManagerIn;
+            x2App[i].x2ManagerOut --> { @display("m=h,v"); } --> cellularNic.x2$i++;
         }
 
 		//#
-		//# Apps to transport layer connections
-		//#
+    //# Apps to transport layer connections
+    //#
         for i=0..numApps-1 {
             app[i].socketOut --> at.in++;
             app[i].socketIn <-- at.out++;
@@ -316,11 +328,11 @@ module eNodeB
         tn.out++ --> nl.in++;
         tn.in++ <-- nl.out++;
 
+        nl.out++ --> cellularNdSink.in if hasIpv6;
+        nl.in++ <-- cellularNdSink.out if hasIpv6;
+
         at.out++ --> tn.in++;
         at.in++ <-- tn.out++;
-
-        cellularNic.upperLayerIn <-- nl.out++;
-        cellularNic.upperLayerOut --> nl.in++;
 
         //#
         //# MEC support

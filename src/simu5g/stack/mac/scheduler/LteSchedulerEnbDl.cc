@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -18,6 +19,8 @@
 namespace simu5g {
 
 using namespace omnetpp;
+
+Define_Module(LteSchedulerEnbDl);
 
 bool LteSchedulerEnbDl::checkEligibility(MacNodeId id, Codeword& cw, GHz carrierFrequency)
 {
@@ -41,6 +44,8 @@ bool LteSchedulerEnbDl::checkEligibility(MacNodeId id, Codeword& cw, GHz carrier
                 throw cRuntimeError("LteSchedulerEnbDl::checkEligibility(): abnormal codeword id %d", (int)cw);
             return true;
         }
+        // every H-ARQ process of user <id> is busy
+        return false;
     }
     return true;
 }
@@ -234,132 +239,6 @@ unsigned int LteSchedulerEnbDl::schedulePerAcidRtx(MacNodeId nodeId, GHz carrier
     return bytes;
 }
 
-unsigned int LteSchedulerEnbDl::scheduleBgRtx(MacNodeId bgUeId, GHz carrierFrequency, Codeword cw, std::vector<BandLimit> *bandLim, Remote antenna, bool limitBl)
-{
-    try {
-        IBackgroundTrafficManager *bgTrafficManager = mac_->getBackgroundTrafficManager(carrierFrequency);
-        unsigned int bytesPerBlock = bgTrafficManager->getBackloggedUeBytesPerBlock(bgUeId, direction_);
-
-        // get the RTX buffer size
-        unsigned int queueLength = bgTrafficManager->getBackloggedUeBuffer(bgUeId, direction_, true); // in bytes
-        if (queueLength == 0)
-            return 0;
-
-        BandLimitVector tempBandLim;
-        std::string bands_msg = "BAND_LIMIT_SPECIFIED";
-        if (bandLim == nullptr) {
-            // Create a vector of band limit using all bands
-            // FIXME: bandLim is never deleted
-
-            unsigned int numBands = mac_->getCellInfo()->getNumBands();
-            // for each band of the band vector provided
-            for (unsigned int i = 0; i < numBands; i++) {
-                BandLimit elem;
-                // copy the band
-                elem.band_ = Band(i);
-                EV << "Putting band " << i << endl;
-                for (unsigned int j = 0; j < MAX_CODEWORDS; j++) {
-                    elem.limit_[j] = -2;
-                }
-                tempBandLim.push_back(elem);
-            }
-            bandLim = &tempBandLim;
-        }
-
-        EV << NOW << "LteSchedulerEnbDl::scheduleBgRtx - Node[" << mac_->getMacNodeId() << ", User[" << bgUeId << "]" << endl;
-
-        Codeword allocatedCw = 0;
-
-        // bytes to serve
-        unsigned int toServe = queueLength;
-        // blocks to allocate for each band
-        std::vector<unsigned int> assignedBlocks;
-        // bytes which blocks from the preceding vector are supposed to satisfy
-        std::vector<unsigned int> assignedBytes;
-
-        // end loop signal [same as bytes > 0, but more secure]
-        bool finish = false;
-        // for each band
-        unsigned int size = bandLim->size();
-        for (unsigned int i = 0; (i < size) && (!finish); ++i) {
-            // save the band and the relative limit
-            Band b = bandLim->at(i).band_;
-            int limit = bandLim->at(i).limit_.at(cw);
-
-            unsigned int bandAvailableBytes = availableBytesBackgroundUe(bgUeId, antenna, b, direction_, carrierFrequency, (limitBl) ? limit : -1); // available space (in bytes)
-
-            // use the provided limit as cap for available bytes, if it is not set to unlimited
-            if (limit >= 0)
-                bandAvailableBytes = limit < (int)bandAvailableBytes ? limit : bandAvailableBytes;
-
-            EV << NOW << " LteSchedulerEnbDl::scheduleBgRtx BAND " << b << endl;
-            EV << NOW << " LteSchedulerEnbDl::scheduleBgRtx total bytes:" << queueLength << " still to serve: " << toServe << " bytes" << endl;
-            EV << NOW << " LteSchedulerEnbDl::scheduleBgRtx Available: " << bandAvailableBytes << " bytes" << endl;
-
-            unsigned int servedBytes = 0;
-            // there's no room on the current band for serving the entire request
-            if (bandAvailableBytes < toServe) {
-                // record the amount of served bytes
-                servedBytes = bandAvailableBytes;
-                // the request can be fully satisfied
-            }
-            else {
-                // record the amount of served bytes
-                servedBytes = toServe;
-                // signal end loop - all data have been serviced
-                finish = true;
-            }
-
-            unsigned int servedBlocks = ceil((double)servedBytes / bytesPerBlock);
-
-            // update the bytes counter
-            toServe -= servedBytes;
-            // update the structures
-            assignedBlocks.push_back(servedBlocks);
-            assignedBytes.push_back(servedBytes);
-        }
-
-        if (toServe > 0) {
-            // process couldn't be served - no sufficient space on available bands
-            EV << NOW << " LteSchedulerEnbDl::scheduleBgRtx Unavailable space for serving node " << bgUeId << endl;
-            return 0;
-        }
-        else {
-
-            // record the allocation
-            unsigned int size = assignedBlocks.size();
-            unsigned int allocatedBytes = 0;
-            for (unsigned int i = 0; i < size; ++i) {
-                // For each LB for which blocks have been allocated
-                Band b = bandLim->at(i).band_;
-
-                allocatedBytes += assignedBytes.at(i);
-                EV << "\t Cw->" << allocatedCw << "/" << MAX_CODEWORDS << endl;
-                //! handle multi-codeword allocation
-                if (allocatedCw != MAX_CODEWORDS) {
-                    EV << NOW << " LteSchedulerEnbDl::scheduleBgRtx - adding " << assignedBlocks.at(i) << " to band " << i << endl;
-                    allocator_->addBlocks(antenna, b, bgUeId, assignedBlocks.at(i), assignedBytes.at(i));
-                }
-            }
-
-            // signal a retransmission
-
-            // mark codeword as used
-            if (allocatedCws_.find(bgUeId) != allocatedCws_.end())
-                allocatedCws_.at(bgUeId)++;
-            else
-                allocatedCws_[bgUeId] = 1;
-
-            EV << NOW << " LteSchedulerEnbDl::scheduleBgRtx: " << allocatedBytes << " bytes served! " << endl;
-
-            return allocatedBytes;
-        }
-    }
-    catch (std::exception& e) {
-        throw cRuntimeError("Exception in LteSchedulerEnbUl::rtxAcid(): %s", e.what());
-    }
-    return 0;
-}
 
 bool LteSchedulerEnbDl::rtxschedule(GHz carrierFrequency, BandLimitVector *bandLim)
 {
@@ -445,38 +324,6 @@ bool LteSchedulerEnbDl::rtxschedule(GHz carrierFrequency, BandLimitVector *bandL
     return availableBlocks == 0;
 }
 
-bool LteSchedulerEnbDl::rtxscheduleBackground(GHz carrierFrequency, BandLimitVector *bandLim)
-{
-    EV << NOW << " LteSchedulerEnbDl::rtxscheduleBackground --------------------::[ START RTX-SCHEDULE-BACKGROUND ]::--------------------" << endl;
-    EV << NOW << " LteSchedulerEnbDl::rtxscheduleBackground Cell:  " << mac_->getMacCellId() << " Direction: " << (direction_ == DL ? "DL" : "UL") << endl;
-
-    // --- Schedule RTX for background UEs --- //
-    std::map<MacNodeId, unsigned int> bgScheduledRtx;
-    IBackgroundTrafficManager *bgTrafficManager = mac_->getBackgroundTrafficManager(carrierFrequency);
-    auto it = bgTrafficManager->getBackloggedUesBegin(direction_, true),
-                                   et = bgTrafficManager->getBackloggedUesEnd(direction_, true);
-    for ( ; it != et; ++it) {
-        int bgUeIndex = *it;
-        MacNodeId bgUeId = MacNodeId(BGUE_MIN_ID + bgUeIndex);
-
-        unsigned cw = 0;
-        unsigned int rtxBytes = scheduleBgRtx(bgUeId, carrierFrequency, cw, bandLim);
-        if (rtxBytes > 0)
-            bgScheduledRtx[bgUeId] = rtxBytes;
-
-        EV << NOW << "LteSchedulerEnbDl::rtxschedule BG UE " << bgUeId << " - allocated bytes : " << rtxBytes << endl;
-    }
-
-    // consume bytes
-    for (auto& [bgUeId, scheduledBytes] : bgScheduledRtx)
-        bgTrafficManager->consumeBackloggedUeBytes(bgUeId, scheduledBytes, direction_, true); // in bytes
-
-    unsigned int availableBlocks = allocator_->computeTotalRbs();
-    EV << " LteSchedulerEnbDl::rtxscheduleBackground OFDM Space: " << availableBlocks << endl;
-    EV << "    LteSchedulerEnbDl::rtxscheduleBackground --------------------::[  END RTX-SCHEDULE-BACKGROUND  ]::-------------------- " << endl;
-
-    return availableBlocks == 0;
-}
 
 bool LteSchedulerEnbDl::getBandLimit(std::vector<BandLimit> *bandLimit, MacNodeId ueId)
 {

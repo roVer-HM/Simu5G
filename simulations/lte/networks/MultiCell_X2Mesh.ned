@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -17,6 +18,8 @@ import inet.node.inet.Router;
 import inet.node.inet.StandardHost;
 import simu5g.common.binder.Binder;
 import simu5g.common.carrierAggregation.CarrierAggregation;
+import simu5g.corenetwork.bearerConfigurator.BearerConfigurator;
+import simu5g.corenetwork.coreControl.CoreControl;
 import simu5g.nodes.ExtCell;
 import simu5g.nodes.PgwStandard;
 import simu5g.nodes.LteUe;
@@ -24,6 +27,12 @@ import simu5g.nodes.eNodeB;
 import simu5g.world.radio.LteChannelControl;
 
 
+//
+// Three ~eNodeB cells in a full X2 mesh. Each reaches the EPC ~PgwStandard
+// through a router of its own, and the server sits directly on the
+// ~PgwStandard's data-network gate. numUe1, numUe2 and numUe3 ~LteUe terminals
+// attach per cell, and numExtCells ~ExtCell cells can be added as interferers.
+//
 network MultiCell_X2Mesh
 {
     parameters:
@@ -40,13 +49,19 @@ network MultiCell_X2Mesh
             @display("p=50,75;is=s");
         }
         configurator: Ipv4NetworkConfigurator {
-            @display("p=50,125");
+            @display("p=50,125;is=s");
         }
         binder: Binder {
             @display("p=50,175;is=s");
         }
+        coreControl: CoreControl {
+            @display("p=50,375;is=s");
+        }
+        bearerConfigurator: BearerConfigurator {
+            @display("p=50,225;is=s");
+        }
         carrierAggregation: CarrierAggregation {
-            @display("p=50,258;is=s");
+            @display("p=50,275;is=s");
         }
         server: StandardHost {
             @display("p=173,48;is=n;i=device/server");
@@ -86,7 +101,7 @@ network MultiCell_X2Mesh
         }
     connections:
 
-        server.pppg++ <--> Eth10G <--> pgw.filterGate;
+        server.pppg++ <--> Eth10G <--> pgw.dnPppg;
         pgw.pppg++ <--> Eth10G <--> router1.pppg++;
         pgw.pppg++ <--> Eth10G <--> router2.pppg++;
         pgw.pppg++ <--> Eth10G <--> router3.pppg++;

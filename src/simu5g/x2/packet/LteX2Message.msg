@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -20,7 +21,6 @@ namespace simu5g;
 enum LteX2MessageType
 {
     X2_COMP_MSG = 0;
-    X2_HANDOVER_CONTROL_MSG = 1;
     X2_HANDOVER_DATA_MSG = 2;
     X2_DUALCONNECTIVITY_CONTROL_MSG = 3;
     X2_DUALCONNECTIVITY_DATA_MSG = 4;

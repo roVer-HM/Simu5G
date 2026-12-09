@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -24,7 +25,6 @@ BackgroundCellAmc::BackgroundCellAmc(Binder *binder) : binder_(binder)
     // Scale MCS Tables
     dlMcsTable_.rescale(mcsScaleDl_);
     ulMcsTable_.rescale(mcsScaleUl_);
-    d2dMcsTable_.rescale(mcsScaleD2D_);
 }
 
 void BackgroundCellAmc::calculateMcsScale()
@@ -43,7 +43,7 @@ void BackgroundCellAmc::calculateMcsScale()
     int ulPilotRe = 0;
     int dlPilotRe = 3;
 
-    mcsScaleUl_ = mcsScaleD2D_ = ulRbSubcarriers * (ulRbSymbols - ulSigSymbols) - ulPilotRe;
+    mcsScaleUl_ = ulRbSubcarriers * (ulRbSymbols - ulSigSymbols) - ulPilotRe;
     mcsScaleDl_ = dlRbSubCarriers * (dlRbSymbols - dlSigSymbols) - dlPilotRe;
 }
 

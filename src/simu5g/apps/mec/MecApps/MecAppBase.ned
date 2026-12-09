@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -28,20 +29,20 @@ simple MecAppBase like IMecApp, IApp
         string mp1Address = default("");
         int mp1Port = default(10021);
 
-        // modules:
+        // Module references
         string vimModule = default("^.vim");
         string mecPlatformModule = default("^.mecPlatform");
         string serviceRegistryModule = default("^.mecPlatform.serviceRegistry");
 
-        //resource required info
+        // Required resources
         double requiredRam @unit("B");
         double requiredDisk @unit("B");
         double requiredCpu;
 
-        // socket parameters
-        int timeToLive = default(-1); // if not -1, set the TTL (IPv4) or Hop Limit (IPv6) field of sent packets to this value
-        int dscp = default(-1); // if not -1, set the DSCP (IPv4/IPv6) field of sent packets to this value
-        int tos = default(-1); // if not -1, set the Type Of Service (IPv4) / Traffic Class (IPv6) field of sent packets to this value
+        // Socket parameters
+        int timeToLive = default(-1); // If not -1, set the TTL (IPv4) or Hop Limit (IPv6) field of sent packets to this value
+        int dscp = default(-1); // If not -1, set the DSCP (IPv4/IPv6) field of sent packets to this value
+        int tos = default(-1); // If not -1, set the Type of Service (IPv4) / Traffic Class (IPv6) field of sent packets to this value
 
     gates:
         input mePlatformIn;

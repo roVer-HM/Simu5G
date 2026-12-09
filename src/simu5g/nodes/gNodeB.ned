@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -24,9 +25,9 @@ module gNodeB extends eNodeB
 {
     parameters:
         @networkNode();
-        @display("i=device/antennatower;bgb=1260,600");
+        @display("i=device/antennatower;bgb=1500,600");
         collector.typename = default("GNodeBStatsCollector");
-        gateway = default("upf"); // change this path if the gateway node is inside a compound module
+        gateway = default("upf"); // Change this path if the gateway node is inside a compound module
         nodeType = "GNODEB";        // DO NOT CHANGE
-        cellularNic.typename = default("NrNicEnb");
+        cellularNic.typename = default(hasD2D ? "NrNicEnbD2D" : "NrNicEnb");
 }

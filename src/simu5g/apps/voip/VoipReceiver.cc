@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -59,9 +60,17 @@ void VoipReceiver::initialize(int stage)
     if (port != -1) {
         socket.setOutputGate(gate("socketOut"));
         socket.bind(port);
+        socket.setCallback(this);
     }
 
     warmUpPer_ = getSimulation()->getWarmupPeriod();
+
+    WATCH(mBufferSpace_);
+    WATCH(mPlayoutDelay_);
+    WATCH(mCurrentTalkspurt_);
+    WATCH(mInit_);
+    WATCH(totalRcvdBytes_);
+    WATCH(numPacketsRcvd_);
 }
 
 void VoipReceiver::handleMessage(cMessage *msg)
@@ -69,10 +78,13 @@ void VoipReceiver::handleMessage(cMessage *msg)
     if (msg->isSelfMessage())
         return;
 
-    Packet *pPacket = check_and_cast<Packet *>(msg);
+    socket.processMessage(msg);
+}
 
+void VoipReceiver::socketDataArrived(UdpSocket *socket, Packet *packet)
+{
     // read VoIP header
-    auto voipHeader = pPacket->popAtFront<VoipPacket>();
+    auto voipHeader = packet->popAtFront<VoipPacket>();
 
     if (mInit_) {
         mCurrentTalkspurt_ = voipHeader->getIDtalk();
@@ -99,11 +111,23 @@ void VoipReceiver::handleMessage(cMessage *msg)
     double sample = SIMTIME_DBL(arrivalTime - voipHeader->getPayloadTimestamp());
     emit(voipFrameDelaySignal_, sample);
 
+    ++numPacketsRcvd_;
+
     auto packetToBeQueued = voipHeader->dup();
     packetToBeQueued->setArrivalTime(arrivalTime);
     mPacketsList_.push_back(packetToBeQueued);
 
-    delete pPacket;
+    delete packet;
+}
+
+void VoipReceiver::socketErrorArrived(UdpSocket *socket, Indication *indication)
+{
+    EV_WARN << "Ignoring UDP error report " << indication->getName() << endl;
+    delete indication;
+}
+
+void VoipReceiver::socketClosed(UdpSocket *socket)
+{
 }
 
 void VoipReceiver::playout(bool finish)
@@ -281,6 +305,13 @@ void VoipReceiver::finish()
 {
     // last talkspurt playout
     playout(true);
+}
+
+void VoipReceiver::refreshDisplay() const
+{
+    char buf[80];
+    sprintf(buf, "rcvd: %d | talk #%d", numPacketsRcvd_, mCurrentTalkspurt_);
+    getDisplayString().setTagArg("t", 0, buf);
 }
 
 } //namespace

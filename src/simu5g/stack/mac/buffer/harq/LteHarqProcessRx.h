@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -41,7 +42,6 @@ class LteHarqProcessRx
 {
   protected:
     /// contained PDUs
-    //std::vector<LteMacPdu *> pdu_;
     std::vector<inet::Packet *> pdu_;
 
     /// current status for each codeword
@@ -102,7 +102,6 @@ class LteHarqProcessRx
      *
      * @return feedback message to be sent.
      */
-    //virtual LteHarqFeedback *createFeedback(Codeword cw);
     virtual inet::Packet *createFeedback(Codeword cw);
 
     /**
@@ -142,7 +141,7 @@ class LteHarqProcessRx
     /**
      * Purges a corrupted PDU that has been received on codeword <cw>
      */
-    void purgeCorruptedPdu(Codeword cw);
+    virtual void purgeCorruptedPdu(Codeword cw);
 
     /**
      * Resets the status of a codeword containing a corrupted PDU
@@ -169,7 +168,7 @@ class LteHarqProcessRx
      *
      * @return empty units ids list.
      */
-    CwList emptyUnitsIds();
+    virtual CwList emptyUnitsIds();
 
     /**
      * @author Alessandro Noferi
@@ -179,7 +178,7 @@ class LteHarqProcessRx
      * @return true if at least one unit status is not RXHARQ_PDU_EMPTY
      */
 
-    bool isHarqProcessActive();
+    virtual bool isHarqProcessActive();
 
     virtual ~LteHarqProcessRx();
 };

@@ -1,15 +1,21 @@
-INET_ROOT=../../inet4
-
 FEATURETOOL = opp_featuretool
 FEATURES_H = src/simu5g/common/features.h
+# CrowNet: default location of INET within the CrowNet tree; the environment (e.g. INET's setenv) overrides it
+INET_ROOT ?= $(abspath $(CURDIR)/../inet4)
 
-.PHONY: all clean cleanall makefiles checkenvir checkmakefiles dist neddoc tests
+.PHONY: all clean cleanall makefiles checkenvir checkmakefiles dist neddoc tests unittests moduletests
 
 all: makefiles $(FEATURES_H)
 	@cd src && $(MAKE)
 
 tests: all
 	@cd src && $(MAKE) && cd ../tests/fingerprint/ && ./fingerprints
+
+unittests: all
+	@cd tests/unit && ./runtest
+
+moduletests: all
+	@cd tests/module && ./runtest
 
 clean: makefiles
 	@cd src && $(MAKE) clean
@@ -40,4 +46,5 @@ dist:
 	releng/makedist
 
 neddoc:
-	@opp_neddoc --verbose --no-automatic-hyperlinks -x "/*/simulations,/*/tests,/*/showcases" .
+	#@opp_neddoc --verbose --no-automatic-hyperlinks -x "/*/simulations,/*/tests,/*/showcases" .
+	@opp_neddoc --verbose --no-automatic-hyperlinks -x "/*/tests" .

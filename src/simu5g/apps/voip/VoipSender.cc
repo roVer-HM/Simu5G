@@ -2,7 +2,7 @@
 //                  Simu5G
 //
 // Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
-//
+// Editor: Mohamed Seliem (University College Cork)
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
 // The above files and the present reference are part of the software itself,
@@ -12,6 +12,7 @@
 #include <cmath>
 #include <inet/common/TimeTag_m.h>
 #include "simu5g/apps/voip/VoipSender.h"
+#include "simu5g/common/L3Utils.h"
 
 namespace simu5g {
 
@@ -55,6 +56,16 @@ void VoipSender::initialize(int stage)
 
     initTraffic_ = new cMessage("initTraffic");
     initTraffic();
+
+    WATCH(durTalk_);
+    WATCH(durSil_);
+    WATCH(isTalk_);
+    WATCH(iDtalk_);
+    WATCH(nframes_);
+    WATCH(iDframe_);
+    WATCH(nframesTmp_);
+    WATCH(totalSentBytes_);
+    WATCH(destAddress_);
 }
 
 void VoipSender::handleMessage(cMessage *msg)
@@ -67,13 +78,30 @@ void VoipSender::handleMessage(cMessage *msg)
         else
             initTraffic();
     }
+    else {
+        socket.processMessage(msg);
+    }
+}
+
+void VoipSender::socketDataArrived(UdpSocket *socket, Packet *packet)
+{
+    delete packet;
+}
+
+void VoipSender::socketErrorArrived(UdpSocket *socket, Indication *indication)
+{
+    EV_WARN << "Ignoring UDP error report " << indication->getName() << endl;
+    delete indication;
+}
+
+void VoipSender::socketClosed(UdpSocket *socket)
+{
 }
 
 void VoipSender::initTraffic()
 {
     std::string destAddress = par("destAddress").stringValue();
-    cModule *destModule = findModuleByPath(par("destAddress").stringValue());
-    if (destModule == nullptr) {
+    if (!addressSpecHostExists(this, destAddress.c_str())) {
         // this might happen when users are created dynamically
         EV << simTime() << "VoipSender::initTraffic - destination " << destAddress << " not found" << endl;
 
@@ -86,8 +114,14 @@ void VoipSender::initTraffic()
 
         socket.setOutputGate(gate("socketOut"));
         socket.bind(localPort_);
+        socket.setCallback(this);
 
         int tos = par("tos");
+        int dscp = par("dscp");
+        if (tos != -1 && dscp != -1)
+            throw cRuntimeError("VoipSender: cannot set both 'tos' and 'dscp' parameters");
+        if (dscp >= 0)
+            tos = dscp << 2;  // DSCP occupies top 6 bits of TOS byte
         if (tos != -1)
             socket.setTos(tos);
 
@@ -173,6 +207,13 @@ void VoipSender::sendVoIPPacket()
 
     if (nframesTmp_ > 0)
         scheduleAt(simTime() + sampling_time, selfSender_);
+}
+
+void VoipSender::refreshDisplay() const
+{
+    char buf[80];
+    sprintf(buf, "sent: %d | %s #%d", iDframe_, isTalk_ ? "TALK" : "SIL", iDtalk_);
+    getDisplayString().setTagArg("t", 0, buf);
 }
 
 } //namespace

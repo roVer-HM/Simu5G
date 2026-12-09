@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -21,18 +22,27 @@ import simu5g.world.radio.LteChannelControl;
 import simu5g.common.carrierAggregation.CarrierAggregation;
 import simu5g.nodes.PgwStandard;
 import simu5g.common.binder.Binder;
+import simu5g.stack.d2d.binder.D2dBinder;
+import simu5g.corenetwork.bearerConfigurator.BearerConfigurator;
+import simu5g.corenetwork.coreControl.CoreControl;
 import simu5g.nodes.eNodeB;
 import simu5g.nodes.LteUe;
 import simu5g.nodes.LteCar;
 
 import org.car2x.veins.subprojects.veins_inet.VeinsInetManager;
 
+//
+// Two ~eNodeB cells on a shared EPC ~PgwStandard, joined by an X2 link, with a
+// router and a server behind the core. The cars are ~LteCar nodes created at run
+// time by the VeinsInetManager from a SUMO road traffic simulation, so the car[]
+// vector is empty in the topology itself.
+//
 network Highway
 {
     parameters:
-        double playgroundSizeX @unit(m); // x size of the area the nodes are in (in meters)
-        double playgroundSizeY @unit(m); // y size of the area the nodes are in (in meters)
-        double playgroundSizeZ @unit(m); // z size of the area the nodes are in (in meters)
+        double playgroundSizeX @unit(m); // X size of the area the nodes are in (in meters)
+        double playgroundSizeY @unit(m); // Y size of the area the nodes are in (in meters)
+        double playgroundSizeZ @unit(m); // Z size of the area the nodes are in (in meters)
         @display("bgb=732,483");
 
     submodules:
@@ -41,12 +51,12 @@ network Highway
             @display("p=50,75;is=s");
         }
         configurator: Ipv4NetworkConfigurator {
-            @display("p=50,125");
+            @display("p=50,125;is=s");
         }
 
         //# Veins manager module
         veinsManager: VeinsInetManager {
-            @display("p=50,227;is=s");
+            @display("p=50,325;is=s");
         }
 
         //# LTE modules
@@ -56,8 +66,17 @@ network Highway
         binder: Binder {
             @display("p=50,175;is=s");
         }
+        d2dBinder: D2dBinder {
+            @display("p=50,425;is=s");
+        }
+        coreControl: CoreControl {
+            @display("p=50,375;is=s");
+        }
+        bearerConfigurator: BearerConfigurator {
+            @display("p=50,225;is=s");
+        }
         carrierAggregation: CarrierAggregation {
-            @display("p=50,258;is=s");
+            @display("p=50,275;is=s");
         }
         server: StandardHost {
             @display("p=660,136;is=n;i=device/server");
@@ -79,7 +98,7 @@ network Highway
 
     connections allowunconnected:
         server.pppg++ <--> Eth10G <--> router.pppg++;
-        router.pppg++ <--> Eth10G <--> pgw.filterGate;
+        router.pppg++ <--> Eth10G <--> pgw.dnPppg;
         pgw.pppg++ <--> Eth10G <--> eNodeB1.ppp;
         pgw.pppg++ <--> Eth10G <--> eNodeB2.ppp;
 

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -12,6 +13,7 @@
 #include <cmath>
 #include <inet/common/TimeTag_m.h>
 #include "CbrSender.h"
+#include "simu5g/common/L3Utils.h"
 
 namespace simu5g {
 
@@ -53,6 +55,10 @@ void CbrSender::initialize(int stage)
 
         initTrafficTimer_ = new cMessage("initTraffic");
         initTraffic();
+
+        WATCH(frameId_);
+        WATCH(txBytes_);
+        WATCH(destAddress_);
     }
 }
 
@@ -67,13 +73,30 @@ void CbrSender::handleMessage(cMessage *msg)
         else
             initTraffic();
     }
+    else {
+        socket.processMessage(msg);
+    }
+}
+
+void CbrSender::socketDataArrived(UdpSocket *socket, Packet *packet)
+{
+    delete packet;
+}
+
+void CbrSender::socketErrorArrived(UdpSocket *socket, Indication *indication)
+{
+    EV_WARN << "Ignoring UDP error report " << indication->getName() << endl;
+    delete indication;
+}
+
+void CbrSender::socketClosed(UdpSocket *socket)
+{
 }
 
 void CbrSender::initTraffic()
 {
     std::string destAddress = par("destAddress").stringValue();
-    cModule *destModule = findModuleByPath(par("destAddress").stringValue());
-    if (destModule == nullptr) {
+    if (!addressSpecHostExists(this, destAddress.c_str())) {
         // this might happen when users are created dynamically
         EV << simTime() << "CbrSender::initTraffic - destination " << destAddress << " not found" << endl;
 
@@ -87,6 +110,7 @@ void CbrSender::initTraffic()
         destAddress_ = inet::L3AddressResolver().resolve(par("destAddress").stringValue());
         socket.setOutputGate(gate("socketOut"));
         socket.bind(localPort_);
+        socket.setCallback(this);
 
         int tos = par("tos");
         if (tos != -1)

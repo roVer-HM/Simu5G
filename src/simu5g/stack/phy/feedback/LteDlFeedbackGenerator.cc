@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -42,9 +43,7 @@ void LteDlFeedbackGenerator::initialize(int stage)
         usePeriodic_ = par("usePeriodic");
         currentTxMode_ = aToTxMode(par("initialTxMode"));
 
-        cModule *networkNode = getContainingNode(this);
-        bool isNr = strcmp(getFullName(), "nrDlFbGen") == 0;
-        nodeId_ = MacNodeId(networkNode->par(isNr ? "nrMacNodeId" : "macNodeId").intValue()); //TODO or
+        nodeId_ = MacNodeId(par("macNodeId").intValue());
 
         // Initialize timers
         tPeriodicSensing_ = new TTimer(this);
@@ -56,12 +55,11 @@ void LteDlFeedbackGenerator::initialize(int stage)
         tAperiodicTx_ = new TTimer(this);
         tAperiodicTx_->setTimerId(APERIODIC_TX);
         feedbackComputationPisa_ = false;
-        WATCH(fbType_);
-        WATCH(rbAllocationType_);
-        WATCH(fbPeriod_);
-        WATCH(fbDelay_);
-        WATCH(usePeriodic_);
         WATCH(currentTxMode_);
+        WATCH(masterId_);
+        WATCH(tPeriodicSensing_);
+        WATCH(tPeriodicTx_);
+        WATCH(tAperiodicTx_);
     }
     else if (stage == INITSTAGE_SIMU5G_BINDER_ACCESS) {
         masterId_ = binder_->getServingNode(nodeId_);
@@ -84,8 +82,6 @@ void LteDlFeedbackGenerator::initialize(int stage)
 
         EV << "DLFeedbackGenerator Stage " << stage << " nodeid: " << nodeId_
            << " feedback computation initialize" << endl;
-        WATCH(numBands_);
-        WATCH(numPreferredBands_);
         if (masterId_ != NODEID_NONE && usePeriodic_) {
             tPeriodicSensing_->start(0);
         }

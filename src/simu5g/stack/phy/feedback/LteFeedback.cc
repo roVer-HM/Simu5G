@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -34,7 +35,7 @@ void LteFeedback::print(MacCellId cellId, MacNodeId nodeId, Direction dir,
     EV << NOW << " " << s << "         LteFeedback\n";
     EV << NOW << " " << s << " CellId: " << cellId << "\n";
     EV << NOW << " " << s << " NodeId: " << nodeId << "\n";
-    EV << NOW << " " << s << " Antenna: " << dasToA(getAntennaId()) << "\n"; // XXX Generous
+    EV << NOW << " " << s << " Antenna: " << dasToA(getAntennaId()) << "\n";
     EV << NOW << " " << s << " Direction: " << dirToA(dir) << "\n";
     EV << NOW << " " << s << " -------------------------\n";
     EV << NOW << " " << s << " TxMode: " << txModeToA(getTxMode()) << "\n";

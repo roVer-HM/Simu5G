@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -22,7 +23,6 @@ namespace simu5g {
 using namespace omnetpp;
 
 /**
- * @class LteMacQueue
  * @brief Queue for MAC SDU packets
  *
  * The Queue registers the following information:
@@ -64,7 +64,7 @@ class LteMacQueue : public cPacketQueue
      * @return false if queue is full,
      *            true on successful insertion
      */
-    bool pushBack(cPacket *pkt);
+    virtual bool pushBack(cPacket *pkt);
 
     /**
      * pushFront() inserts a new packet in the front
@@ -74,7 +74,7 @@ class LteMacQueue : public cPacketQueue
      * @return false if queue is full,
      *            true on successful insertion
      */
-    bool pushFront(cPacket *pkt);
+    virtual bool pushFront(cPacket *pkt);
 
     /**
      * popFront() extracts a packet from the
@@ -83,7 +83,7 @@ class LteMacQueue : public cPacketQueue
      * @return nullptr if queue is empty,
      *            pkt on successful operation
      */
-    cPacket *popFront();
+    virtual cPacket *popFront();
 
     /**
      * popBack() extracts a packet from the
@@ -92,7 +92,7 @@ class LteMacQueue : public cPacketQueue
      * @return nullptr if queue is empty,
      *            pkt on successful operation
      */
-    cPacket *popBack();
+    virtual cPacket *popBack();
 
     /**
      * getQueueOccupancy() returns the occupancy
@@ -100,7 +100,7 @@ class LteMacQueue : public cPacketQueue
      *
      * @return queue occupancy
      */
-    int64_t getQueueOccupancy() const;
+    virtual int64_t getQueueOccupancy() const;
 
     /**
      * getQueueSize() returns the maximum
@@ -124,23 +124,16 @@ class LteMacQueue : public cPacketQueue
      *
      * @return Hol Timestamp (0 if queue is empty)
      */
-    simtime_t getHolTimestamp() const;
+    virtual simtime_t getHolTimestamp() const;
 
     friend std::ostream& operator<<(std::ostream& stream, const LteMacQueue *queue);
 
   protected:
     /**
-     * Check if it makes sense to enqueue this packet.
-     *
-     * The check is based on the following assumptions:
-     * 1) unfragmented PDUs can always be enqueued
-     * 2) PDU fragments should be enqueued if
-     *    a) no previous fragment of the same PDU was discarded before
-     *    b) we have enough space in the queue to hold all remaining fragments of the same packet
-     *
+     * Check if it makes sense to enqueue this packet, i.e. whether it fits
+     * in the remaining queue space (unlimited queue if queueSize_ == 0).
      */
-    bool isEnqueueablePacket(inet::Packet *pkt);
-    unsigned int lastUnenqueueableMainSno; //<seq. number of
+    virtual bool isEnqueueablePacket(inet::Packet *pkt);
 
   private:
     /// Size of queue

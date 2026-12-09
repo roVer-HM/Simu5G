@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -26,7 +27,10 @@ simple LteX2Manager
         string binderModule = default("binder");
 
     gates:
-        inout dataPort[]; // connection to X2 user modules
-        inout x2[] @loose;       // connections to X2App modules
-        inout x2Gtp @loose;      // connections to GtpUserX2 module
+        input dataPortIn[];  // Incoming connections from X2 user modules
+        output dataPortOut[]; // Outgoing connections to X2 user modules
+        input x2In[] @loose;        // Incoming connections from X2App modules
+        output x2Out[] @loose;      // Outgoing connections to X2App modules
+        input x2GtpIn @loose;       // Incoming connection from GtpUserX2 module
+        output x2GtpOut @loose;     // Outgoing connection to GtpUserX2 module
 }

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -17,6 +18,8 @@ import inet.node.ethernet.Eth10G;
 import inet.node.inet.Router;
 import simu5g.common.binder.Binder;
 import simu5g.common.carrierAggregation.CarrierAggregation;
+import simu5g.corenetwork.bearerConfigurator.BearerConfigurator;
+import simu5g.corenetwork.coreControl.CoreControl;
 import simu5g.nodes.NrUe;
 import simu5g.nodes.gNodeB;
 import simu5g.nodes.Upf;
@@ -27,17 +30,24 @@ import simu5g.mec.ualcmp.Ualcmp;
 import simu5g.world.radio.LteChannelControl;
 
 
-// MultiOperator
 //
-// This network showcases a scenario with two 5G networks (CN+RAN), each of them
-// including three gNBs and one MEC host.
-// Operator B's MEC system can be disabled using the 'enableMecOperatorB' parameter
+// Two operator networks side by side. Each has three ~gNodeB cells chained by X2,
+// an intermediate ~Upf that feeds them and carries the operator's ~MecHost, an
+// anchor ~Upf, and a ~Ualcmp with its ~MecOrchestrator. The two anchor ~Upf nodes
+// meet at a shared router, the only node the operators have in common. numUe_A
+// and numUe_B ~NrUe terminals attach to operator A and B respectively, and
+// numBgCells ~BackgroundCell cells can be added as interferers.
 //
-// Also see 'demo.xml' for the correct configuration of network interfaces
+// Operator B's MEC system -- its ~MecHost, ~MecOrchestrator and ~Ualcmp -- is
+// conditional on the enableMecOperatorB parameter. The addresses of the network
+// interfaces are assigned in demo.xml.
 //
 network MultiOperator
 {
     parameters:
+        // The gNBs connect to a 5GC (Upf), so every cellular stack has SDAP:
+        // TS 37.324 ties SDAP to the 5GC connection, not to the radio
+        **.cellularNic.hasSdap = default(true);
         int numUe_A = default(1);
         int numUe_B = default(1);
         int numBgCells = default(0);
@@ -56,8 +66,14 @@ network MultiOperator
         binder: Binder {
             @display("p=50,175;is=s");
         }
+        coreControl: CoreControl {
+            @display("p=50,375;is=s");
+        }
+        bearerConfigurator: BearerConfigurator {
+            @display("p=50,225;is=s");
+        }
         carrierAggregation: CarrierAggregation {
-            @display("p=50,258;is=s");
+            @display("p=50,275;is=s");
         }
         router: Router {
             @display("p=750,73");
@@ -138,12 +154,12 @@ network MultiOperator
         iUpf_B.pppg++ <--> Eth10G <--> gnb_B3.ppp;
 
         //# MEC-related connections
-        router.pppg++ <--> Eth10G <--> upf_A.filterGate;
+        router.pppg++ <--> Eth10G <--> upf_A.dnPppg;
         ualcmp_A.ppp++ <--> Eth10G <--> router.pppg++;
         ualcmp_A.toMecOrchestrator --> mecOrchestrator_A.fromUALCMP;
         ualcmp_A.fromMecOrchestrator <-- mecOrchestrator_A.toUALCMP;
 
-        router.pppg++ <--> Eth10G <--> upf_B.filterGate;
+        router.pppg++ <--> Eth10G <--> upf_B.dnPppg;
         ualcmp_B.ppp++ <--> Eth10G <--> router.pppg++ if enableMecOperatorB;
         ualcmp_B.toMecOrchestrator --> mecOrchestrator_B.fromUALCMP if enableMecOperatorB;
         ualcmp_B.fromMecOrchestrator <-- mecOrchestrator_B.toUALCMP if enableMecOperatorB;

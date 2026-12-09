@@ -2,6 +2,7 @@
 //                  Simu5G
 //
 // Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Editor: Mohamed Seliem (University College Cork)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -9,6 +10,7 @@
 // and cannot be removed from it.
 //
 
+#include "simu5g/common/InitStages.h"
 #include "simu5g/stack/mac/scheduler/LteSchedulerEnb.h"
 #include "simu5g/stack/mac/allocator/LteAllocationModule.h"
 #include "simu5g/stack/mac/allocator/LteAllocationModuleFrequencyReuse.h"
@@ -19,10 +21,10 @@
 #include "simu5g/stack/mac/scheduling_modules/LteMaxCiMultiband.h"
 #include "simu5g/stack/mac/scheduling_modules/LteMaxCiOptMB.h"
 #include "simu5g/stack/mac/scheduling_modules/LteMaxCiComp.h"
-#include "simu5g/stack/mac/scheduling_modules/LteAllocatorBestFit.h"
+#include "simu5g/stack/mac/scheduling_modules/QoSAwareScheduler.h"
 #include "simu5g/stack/mac/buffer/LteMacBuffer.h"
 #include "simu5g/stack/mac/buffer/LteMacQueue.h"
-#include "simu5g/stack/phy/LtePhyBase.h"
+#include "simu5g/stack/phy/PhyBase.h"
 
 namespace simu5g {
 
@@ -32,51 +34,6 @@ using namespace omnetpp;
 simsignal_t LteSchedulerEnb::avgServedBlocksDlSignal_ = cComponent::registerSignal("avgServedBlocksDl");
 simsignal_t LteSchedulerEnb::avgServedBlocksUlSignal_ = cComponent::registerSignal("avgServedBlocksUl");
 
-LteSchedulerEnb::LteSchedulerEnb() : mac_(nullptr)
-{
-}
-
-LteSchedulerEnb& LteSchedulerEnb::operator=(const LteSchedulerEnb& other)
-{
-    if (&other == this)
-        return *this;
-
-    mac_ = other.mac_;
-    binder_ = other.binder_;
-
-    direction_ = other.direction_;
-    activeConnectionSet_ = other.activeConnectionSet_;
-    scheduleList_ = other.scheduleList_;
-    allocatedCws_ = other.allocatedCws_;
-    harqTxBuffers_ = other.harqTxBuffers_;
-    harqRxBuffers_ = other.harqRxBuffers_;
-    resourceBlocks_ = other.resourceBlocks_;
-
-    emptyBandLim_ = other.emptyBandLim_;
-
-    // Copy schedulers
-    SchedDiscipline discipline = mac_->getSchedDiscipline(direction_);
-
-    const CarrierInfoMap& carriers = mac_->getCellInfo()->getCarrierInfoMap();
-    LteScheduler *newSched = nullptr;
-    for (auto& item : carriers) {
-        newSched = getScheduler(discipline);
-        newSched->setEnbScheduler(this);
-        newSched->setCarrierFrequency(item.second.carrierFrequency);
-        newSched->setNumerologyIndex(item.second.numerologyIndex);     // set periodicity for this scheduler according to numerology
-        newSched->initializeBandLimit();
-        scheduler_.push_back(newSched);
-    }
-
-    // Copy Allocator
-    if (discipline == ALLOCATOR_BESTFIT)                                            // NOTE: create this type of allocator for every scheduler using Frequency Reuse
-        allocator_ = new LteAllocationModuleFrequencyReuse(mac_, direction_);
-    else
-        allocator_ = new LteAllocationModule(mac_, direction_);
-
-    return *this;
-}
-
 LteSchedulerEnb::~LteSchedulerEnb()
 {
     delete allocator_;
@@ -84,12 +41,15 @@ LteSchedulerEnb::~LteSchedulerEnb()
         delete item;
 }
 
-void LteSchedulerEnb::initialize(Direction dir, LteMacEnb *mac, Binder *binder)
+void LteSchedulerEnb::initialize(int stage)
 {
-    direction_ = dir;
-    mac_ = mac;
+    if (stage != INITSTAGE_SIMU5G_AMC_SETUP)
+        return;
 
-    binder_ = binder;
+    mac_ = check_and_cast<LteMacEnb *>(getParentModule());
+    binder_ = check_and_cast<Binder *>(getModuleByPath(mac_->par("binderModule").stringValue()));
+    direction_ = getDirection();
+    resourceBlocks_ = mac_->getCellInfo()->getNumBands();
 
     harqTxBuffers_ = mac_->getHarqTxBuffers();
     harqRxBuffers_ = mac_->getHarqRxBuffers();
@@ -115,6 +75,12 @@ void LteSchedulerEnb::initialize(Direction dir, LteMacEnb *mac, Binder *binder)
         allocator_ = new LteAllocationModule(mac_, direction_);
 
     initializeAllocator();
+
+    WATCH(direction_);
+    WATCH(resourceBlocks_);
+    WATCH(utilization_);
+    WATCH(activeConnectionSet_);
+    WATCH(allocatedCws_);
 }
 
 void LteSchedulerEnb::initializeSchedulerPeriodCounter(NumerologyIndex maxNumerologyIndex)
@@ -130,6 +96,7 @@ std::map<GHz, LteMacScheduleList> *LteSchedulerEnb::schedule()
     // clearing structures for new scheduling
     for (auto & [key, value] : scheduleList_)
         value.clear();
+    scheduledSoPduSizes_.clear();
     allocatedCws_.clear();
 
     // clean the allocator
@@ -174,16 +141,8 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
     MacNodeId nodeId = cid.getNodeId();
     LogicalCid flowId = cid.getLcid();
 
-    Direction dir = direction_;
-    if (dir == UL) {
-        // check if this connection is a D2D connection
-        if (flowId == D2D_SHORT_BSR)
-            dir = D2D;                                   // if yes, change direction
-        if (flowId == D2D_MULTI_SHORT_BSR)
-            dir = D2D_MULTI;                                   // if yes, change direction
-        // else dir == UL
-    }
-    // else dir == DL
+    // in the UL subframe a connection may be a D2D connection; promote the direction accordingly
+    Direction dir = (direction_ == UL) ? directionFromBsrLcid(flowId, UL) : direction_;
 
     // Get user transmission parameters
     const UserTxParams& txParams = mac_->getAmc()->computeTxParams(nodeId, dir, carrierFrequency);
@@ -279,7 +238,7 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
     // check how a codeword may be reused (as in the if above) in case of non-empty OFDM space
     // otherwise check why a UE is stopped being scheduled while its buffer is not empty
     if (cwAlreadyAllocated > 0) {
-        terminate = true;
+        eligible = false;
         return 0;
     }
 
@@ -319,7 +278,8 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
     // Get virtual buffer reference
     LteMacBuffer *conn = (dir == DL) ? mac_->getMacBuffer(cid) : mac_->getBsrVirtualBuffer(cid);
 
-    // get the buffer size
+    // get the buffer size -- the scheduled connection's own, which is what says
+    // whether it is still an active candidate
     unsigned int queueLength = conn->getQueueOccupancy(); // in bytes
     if (queueLength == 0) {
         active = false;
@@ -328,12 +288,30 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
         return totalAllocatedBytes;
     }
 
+    // An uplink grant is ONE transport block for the whole UE, which the UE's own
+    // LCP then divides among its channels, so it is sized from everything the UE
+    // has reported -- not from the single logical channel group whose
+    // pseudo-connection won this scheduling round. The groups remain separate
+    // candidates: they decide WHICH UE is served and how urgently, while the UE's
+    // total decides how big its transport block is.
+    //
+    // The block is still drained from the scheduled group's mirror alone. The eNB
+    // cannot know how the UE's LCP will actually divide the block, and crediting
+    // another group with bytes the UE may not have sent from it would hide that
+    // group's backlog until the next report -- the very blindness per-group
+    // reporting exists to remove. A report replaces every mirror anyway.
+    if (dir == UL && isUlBsrLcid(flowId)) {
+        queueLength = 0;
+        for (LteMacBuffer *mirror : mac_->getUlBacklogMirrors(nodeId))
+            queueLength += mirror->getQueueOccupancy();
+    }
+
     bool stop = false;
     unsigned int toServe = 0;
     for ( ; cw < numCodewords; ++cw) {
         EV << "LteSchedulerEnb::grant @@@@@ CODEWORD " << cw << " @@@@@" << endl;
 
-        queueLength += MAC_HEADER + RLC_HEADER_UM;  // TODO RLC may be either UM or AM
+        queueLength += MAC_HEADER + rlcOverheadOfGrant(cid, dir, conn);
         toServe = (queueLength <= bytes) ? queueLength : bytes; // do not serve more bytes than the maximum number of bytes requested
         EV << "LteSchedulerEnb::scheduleGrant bytes to be allocated: " << toServe << endl;
 
@@ -422,7 +400,7 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
 
             // update the counter of bytes to be served
             toServe = (uBytes > toServe) ? 0 : toServe - uBytes;
-            queueLength = (uBytes > toServe) ? 0 : queueLength - uBytes;
+            queueLength -= uBytes;
             if (toServe == 0) {
                 // all bytes booked, go to allocation
                 stop = true;
@@ -433,30 +411,90 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
             // continue allocating (if there are available bands)
         }// Closes loop on bands
 
-        if (cwAllocatedBytes > 0)
-            vQueueItemCounter++;                                    // increase counter of served SDU
-
         // === update virtual buffer === //
 
-        unsigned int consumedBytes = (cwAllocatedBytes == 0) ? 0 : cwAllocatedBytes - (MAC_HEADER + RLC_HEADER_UM);  // TODO RLC may be either UM or AM
-
-        // number of bytes to be consumed from the virtual buffer
-        while (!conn->isEmpty() && consumedBytes > 0) {
-
-            unsigned int vPktSize = conn->front().first;
-            if (vPktSize <= consumedBytes) {
-                // serve the entire vPkt, remove pkt info
-                conn->popFront();
-                consumedBytes -= vPktSize;
-                EV << "LteSchedulerEnb::grant - the first SDU/BSR is served entirely, remove it from the virtual buffer, remaining bytes to serve[" << consumedBytes << "]" << endl;
+        // NR-SO DL connections emit one SDU/segment per RLC PDU (no concatenation), so
+        // the grant is filled by multiplexing several PDUs into it: count each as a PDU
+        // (vQueueItemCounter feeds the DL schedule-list SDU count) and record per-PDU
+        // payload sizes for the MAC to request. LTE-FI keeps the single-concatenated-PDU
+        // path below. (UL is handled by LcgScheduler.)
+        bool soFraming = (dir == DL) && cwAllocatedBytes > 0 && mac_->getLogicalChannelConfig(cid).soFraming;
+        if (soFraming) {
+            std::vector<unsigned int>& pduSizes = scheduledSoPduSizes_[cid];
+            int budget = (int)cwAllocatedBytes - MAC_HEADER;  // one MAC header for the TB
+            while (!conn->isEmpty()) {
+                unsigned int vPktSize = conn->front().first;
+                // RLC header for this PDU: the exact segment-state header the RLC TX will
+                // emit, so the carve and drain match byte-for-byte (sized for the flow's SN
+                // field length). UM: complete=1B (no SN) if the whole SDU fits, else
+                // first/continuation per nrUmHeaderBytes. AM always carries the SN. TS 38.322.
+                unsigned int snBits = mac_->getLogicalChannelConfig(cid).snFieldLength;
+                unsigned int rlcHdr;
+                if (mac_->getLogicalChannelConfig(cid).rlcMode == AM) {
+                    rlcHdr = nrAmHeaderBytes(soFrontIsContinuation_[cid] ? NRUM_CONTINUATION : NRUM_FIRST, snBits);
+                }
+                else {
+                    NrUmSegState st = soFrontIsContinuation_[cid] ? NRUM_CONTINUATION
+                                    : ((int)vPktSize + 1 <= budget) ? NRUM_COMPLETE
+                                    : NRUM_FIRST;
+                    rlcHdr = nrUmHeaderBytes(st, snBits);
+                }
+                if (budget <= (int)rlcHdr)
+                    break;
+                int room = budget - (int)rlcHdr;
+                unsigned int payload;
+                bool segmented = false;
+                if ((int)vPktSize <= room) {
+                    conn->popFront();
+                    payload = vPktSize;
+                    soFrontIsContinuation_[cid] = false;
+                }
+                else {
+                    PacketInfo newPktInfo = conn->popFront();
+                    newPktInfo.first = vPktSize - (unsigned int)room;
+                    conn->pushFront(newPktInfo);
+                    payload = (unsigned int)room;
+                    segmented = true;
+                    soFrontIsContinuation_[cid] = true;
+                }
+                // request size includes the RLC header (rlcPduMakeNr subtracts it back)
+                pduSizes.push_back(payload + rlcHdr);
+                budget -= (int)rlcHdr + (int)payload;
+                vQueueItemCounter++;
+                if (segmented)
+                    break;  // grant exhausted by the segment
             }
-            else {
-                // serve partial vPkt, update pkt info
-                PacketInfo newPktInfo = conn->popFront();
-                newPktInfo.first = newPktInfo.first - consumedBytes;
-                conn->pushFront(newPktInfo);
-                consumedBytes = 0;
-                EV << "LteSchedulerEnb::grant - the first SDU/BSR is partially served, update its size [" << newPktInfo.first << "]" << endl;
+            if (conn->isEmpty())
+                soFrontIsContinuation_[cid] = false;  // buffer drained; next SDU is fresh
+            if (pduSizes.empty())
+                scheduledSoPduSizes_.erase(cid);
+            if (!active && !conn->isEmpty())
+                throw cRuntimeError("LteSchedulerEnb::scheduleGrant(): connection %s is marked inactive with %u bytes in its buffer", cid.str().c_str(), conn->getQueueOccupancy());
+        }
+        else {
+            if (cwAllocatedBytes > 0)
+                vQueueItemCounter++;                                    // increase counter of served SDU
+
+            unsigned int consumedBytes = (cwAllocatedBytes == 0) ? 0 : cwAllocatedBytes - (MAC_HEADER + RLC_HEADER_UM);  // TODO RLC may be either UM or AM
+
+            // number of bytes to be consumed from the virtual buffer
+            while (!conn->isEmpty() && consumedBytes > 0) {
+
+                unsigned int vPktSize = conn->front().first;
+                if (vPktSize <= consumedBytes) {
+                    // serve the entire vPkt, remove pkt info
+                    conn->popFront();
+                    consumedBytes -= vPktSize;
+                    EV << "LteSchedulerEnb::grant - the first SDU/BSR is served entirely, remove it from the virtual buffer, remaining bytes to serve[" << consumedBytes << "]" << endl;
+                }
+                else {
+                    // serve partial vPkt, update pkt info
+                    PacketInfo newPktInfo = conn->popFront();
+                    newPktInfo.first = newPktInfo.first - consumedBytes;
+                    conn->pushFront(newPktInfo);
+                    consumedBytes = 0;
+                    EV << "LteSchedulerEnb::grant - the first SDU/BSR is partially served, update its size [" << newPktInfo.first << "]" << endl;
+                }
             }
         }
 
@@ -503,6 +541,22 @@ unsigned int LteSchedulerEnb::scheduleGrant(MacCid cid, unsigned int bytes, bool
     EV << "LteSchedulerEnb::grant --------------------::[  END GRANT  ]::--------------------" << endl;
 
     return totalAllocatedBytes;
+}
+
+unsigned int LteSchedulerEnb::rlcOverheadOfGrant(MacCid cid, Direction dir, const LteMacBuffer *conn) const
+{
+    const unsigned int flatEstimate = RLC_HEADER_UM;  // TODO RLC may be either UM or AM
+    if (dir != DL || conn->isEmpty() || !mac_->getLogicalChannelConfig(cid).soFraming)
+        return flatEstimate;
+
+    const auto& config = mac_->getLogicalChannelConfig(cid);
+    auto hdr = [&config](NrUmSegState state) {
+        return config.rlcMode == AM ? nrAmHeaderBytes(state, config.snFieldLength) : nrUmHeaderBytes(state, config.snFieldLength);
+    };
+    unsigned int wholeSduHdr = hdr(config.rlcMode == AM ? NRUM_FIRST : NRUM_COMPLETE);
+    auto it = soFrontIsContinuation_.find(cid);
+    unsigned int frontHdr = (it != soFrontIsContinuation_.end() && it->second) ? hdr(NRUM_CONTINUATION) : wholeSduHdr;
+    return std::max(flatEstimate, frontHdr + (conn->getQueueLength() - 1) * wholeSduHdr);
 }
 
 unsigned int LteSchedulerEnb::scheduleGrantBackground(MacCid bgCid, unsigned int bytes, bool& terminate, bool& active, bool& eligible, GHz carrierFrequency, BandLimitVector *bandLim, Remote antenna, bool limitBl)
@@ -720,7 +774,7 @@ unsigned int LteSchedulerEnb::scheduleGrantBackground(MacCid bgCid, unsigned int
 
         if (direction_ == UL) {
             // If uplink interference is enabled, mark the occupation in the uplink transmission map (for uplink interference computation purposes)
-            LteChannelModel *channelModel = mac_->getPhy()->getChannelModel(carrierFrequency);
+            ChannelModelBase *channelModel = mac_->getPhy()->getChannelModel(carrierFrequency);
             if (channelModel->isUplinkInterferenceEnabled())
                 binder_->storeUlTransmissionMap(carrierFrequency, antenna, allocatedRbMap, bgUeId, mac_->getMacCellId(), bgTrafficManager->getTrafficGenerator(bgUeId), UL);
         }
@@ -912,7 +966,16 @@ LteScheduler *LteSchedulerEnb::getScheduler(SchedDiscipline discipline)
         case MAXCI_COMP:
             return new LteMaxCiComp(binder_);
         case ALLOCATOR_BESTFIT:
-            return new LteAllocatorBestFit(binder_);
+            // ALLOCATOR_BESTFIT is a D2D frequency-reuse discipline; only the D2D
+            // uplink scheduler subclasses (LteSchedulerEnbUlD2D/NrSchedulerGnbUlD2D)
+            // construct it. Reaching this in a non-D2D scheduler is a misconfiguration.
+            throw cRuntimeError("ALLOCATOR_BESTFIT requires a D2D-capable uplink scheduler "
+                    "(set ulSchedulerType to LteSchedulerEnbUlD2D/NrSchedulerGnbUlD2D)");
+        case QOS_PF: {
+            auto *scheduler = new QoSAwareScheduler(binder_, mac_->par("pfAlpha").doubleValue());
+            scheduler->setDrbQosMap(mac_->getDrbQosMap());
+            return scheduler;
+        }
 
         default:
             throw cRuntimeError("LteScheduler not recognized");
@@ -970,6 +1033,325 @@ void LteSchedulerEnb::removeActiveConnections(MacNodeId nodeId)
         else
             ++it;
     }
+}
+
+BandLimitVector *LteSchedulerEnb::applyAllowedBandLimits(MacNodeId nodeId, Direction dir, GHz carrierFrequency, BandLimitVector *bandLim, BandLimitVector& storage)
+{
+    const UserTxParams& txParams = mac_->getAmc()->computeTxParams(nodeId, dir, carrierFrequency);    // get the user info
+    const std::set<Band>& allowedBands = txParams.readBands();
+    unsigned int numBands = mac_->getCellInfo()->getNumBands();
+    if (bandLim == nullptr) {
+        // create a vector of band limits using all bands
+        for (unsigned int i = 0; i < numBands; i++) {
+            BandLimit elem;
+            // copy the band
+            elem.band_ = Band(i);
+            EV << "Putting band " << i << endl;
+            for (unsigned int j = 0; j < MAX_CODEWORDS; j++)
+                elem.limit_[j] = (allowedBands.find(elem.band_) != allowedBands.end()) ? -1 : -2;
+            storage.push_back(elem);
+        }
+        return &storage;
+    }
+    // mask the provided vector in place; already-excluded entries stay excluded
+    for (unsigned int i = 0; i < numBands; i++) {
+        BandLimit& elem = bandLim->at(i);
+        for (unsigned int j = 0; j < MAX_CODEWORDS; j++) {
+            if (elem.limit_[j] == -2)
+                continue;
+            elem.limit_[j] = (allowedBands.find(elem.band_) != allowedBands.end()) ? -1 : -2;
+        }
+    }
+    return bandLim;
+}
+
+void LteSchedulerEnb::makeUniformBandLimits(BandLimitVector& storage, unsigned int numBands, int limit)
+{
+    for (unsigned int i = 0; i < numBands; i++) {
+        BandLimit elem;
+        // copy the band
+        elem.band_ = Band(i);
+        for (unsigned int j = 0; j < MAX_CODEWORDS; j++)
+            elem.limit_[j] = limit;
+        storage.push_back(elem);
+    }
+}
+
+unsigned int LteSchedulerEnb::allocateRtxBytes(MacNodeId nodeId, Direction dir, LogicalCid bsrLcid, unsigned int bytes, GHz carrierFrequency, Codeword cw, unsigned char acid, BandLimitVector *bandLim, Remote antenna, bool& served)
+{
+    served = false;
+
+    Codeword allocatedCw = 0;
+    // search for already allocated codeword
+    // create "mirror" scList ID for other codeword than current
+    std::pair<MacCid, Codeword> scListMirrorId = std::pair<MacCid, Codeword>(MacCid(nodeId, bsrLcid), MAX_CODEWORDS - cw - 1);
+    if (scheduleList_.find(carrierFrequency) != scheduleList_.end()) {
+        if (scheduleList_[carrierFrequency].find(scListMirrorId) != scheduleList_[carrierFrequency].end()) {
+            allocatedCw = MAX_CODEWORDS - cw - 1;
+        }
+    }
+    // bytes to serve
+    unsigned int toServe = bytes;
+    // blocks to allocate for each band
+    std::vector<unsigned int> assignedBlocks;
+    // bytes which blocks from the preceding vector are supposed to satisfy
+    std::vector<unsigned int> assignedBytes;
+
+    // end loop signal [same as bytes>0, but more secure]
+    bool finish = false;
+    // for each band
+    unsigned int size = bandLim->size();
+    for (unsigned int i = 0; (i < size) && (!finish); ++i) {
+        // save the band and the relative limit
+        Band b = bandLim->at(i).band_;
+        int limit = bandLim->at(i).limit_.at(cw);
+
+        // TODO add support for multi CW
+        unsigned int bandAvailableBytes = availableBytes(nodeId, antenna, b, cw, dir, carrierFrequency);
+
+        // use the provided limit as cap for available bytes, if it is not set to unlimited
+        if (limit >= 0)
+            bandAvailableBytes = limit < (int)bandAvailableBytes ? limit : bandAvailableBytes;
+
+        EV << NOW << " LteSchedulerEnb::allocateRtxBytes BAND " << b << endl;
+        EV << NOW << " LteSchedulerEnb::allocateRtxBytes total bytes:" << bytes << " still to serve: " << toServe << " bytes" << endl;
+        EV << NOW << " LteSchedulerEnb::allocateRtxBytes Available: " << bandAvailableBytes << " bytes" << endl;
+
+        unsigned int servedBytes = 0;
+        // there's no room on current band for serving the entire request
+        if (bandAvailableBytes < toServe) {
+            // record the amount of served bytes
+            servedBytes = bandAvailableBytes;
+            // the request can be fully satisfied
+        }
+        else {
+            // record the amount of served bytes
+            servedBytes = toServe;
+            // signal end loop - all data have been serviced
+            finish = true;
+        }
+        unsigned int servedBlocks = (servedBytes == 0) ? 0 : 1;
+        // update the bytes counter
+        toServe -= servedBytes;
+        // update the structures
+        assignedBlocks.push_back(servedBlocks);
+        assignedBytes.push_back(servedBytes);
+    }
+
+    if (toServe > 0) {
+        // process couldn't be served - no sufficient space on available bands
+        EV << NOW << " LteSchedulerEnb::allocateRtxBytes Unavailable space for serving node " << nodeId << " ,HARQ Process " << (unsigned int)acid << " on codeword " << cw << endl;
+        return 0;
+    }
+    else {
+        // record the allocation
+        unsigned int size = assignedBlocks.size();
+        unsigned int cwAllocatedBlocks = 0;
+
+        // create scList id for current node/codeword
+        std::pair<MacCid, Codeword> scListId = std::pair<MacCid, Codeword>(MacCid(nodeId, bsrLcid), cw);
+
+        for (unsigned int i = 0; i < size; ++i) {
+            // For each LB for which blocks have been allocated
+            Band b = bandLim->at(i).band_;
+
+            cwAllocatedBlocks += assignedBlocks.at(i);
+            EV << "\t Cw->" << allocatedCw << "/" << MAX_CODEWORDS << endl;
+            //! handle multi-codeword allocation
+            if (allocatedCw != MAX_CODEWORDS) {
+                EV << NOW << " LteSchedulerEnb::allocateRtxBytes - adding " << assignedBlocks.at(i) << " to band " << i << endl;
+                allocator_->addBlocks(antenna, b, nodeId, assignedBlocks.at(i), assignedBytes.at(i));
+            }
+            //! TODO check if ok bandLim->at.limit_.at(cw) = assignedBytes.at(i);
+        }
+
+        // signal a retransmission
+        // schedule list contains number of granted blocks
+        scheduleList_[carrierFrequency][scListId] = cwAllocatedBlocks;
+        // mark codeword as used
+        if (allocatedCws_.find(nodeId) != allocatedCws_.end()) {
+            allocatedCws_.at(nodeId)++;
+        }
+        else {
+            allocatedCws_[nodeId] = 1;
+        }
+
+        EV << NOW << " LteSchedulerEnb::allocateRtxBytes HARQ Process " << (unsigned int)acid << " : " << bytes << " bytes served! " << endl;
+
+        served = true;
+        return bytes;
+    }
+}
+
+bool LteSchedulerEnb::rtxscheduleBackground(GHz carrierFrequency, BandLimitVector *bandLim)
+{
+    try {
+        EV << NOW << " LteSchedulerEnb::rtxscheduleBackground --------------------::[ START RTX-SCHEDULE-BACKGROUND ]::--------------------" << endl;
+        EV << NOW << " LteSchedulerEnb::rtxscheduleBackground Cell: " << mac_->getMacCellId() << " Direction: " << (direction_ == UL ? "UL" : "DL") << endl;
+
+        // --- Schedule RTX for background UEs --- //
+        std::map<MacNodeId, unsigned int> bgScheduledRtx;
+        IBackgroundTrafficManager *bgTrafficManager = mac_->getBackgroundTrafficManager(carrierFrequency);
+        auto it = bgTrafficManager->getBackloggedUesBegin(direction_, true),
+                                       et = bgTrafficManager->getBackloggedUesEnd(direction_, true);
+        for ( ; it != et; ++it) {
+            int bgUeIndex = *it;
+            MacNodeId bgUeId = MacNodeId(BGUE_MIN_ID + bgUeIndex);
+
+            unsigned cw = 0;
+            unsigned int rtxBytes = scheduleBgRtx(bgUeId, carrierFrequency, cw, bandLim);
+            if (rtxBytes > 0)
+                bgScheduledRtx[bgUeId] = rtxBytes;
+            EV << NOW << "LteSchedulerEnb::rtxscheduleBackground BG UE " << bgUeId << " - allocated bytes : " << rtxBytes << endl;
+        }
+
+        // consume bytes
+        for (auto& [bgUeId, scheduledBytes] : bgScheduledRtx)
+            bgTrafficManager->consumeBackloggedUeBytes(bgUeId, scheduledBytes, direction_, true); // in bytes
+
+        int availableBlocks = allocator_->computeTotalRbs();
+
+        EV << NOW << " LteSchedulerEnb::rtxscheduleBackground residual OFDM Space: " << availableBlocks << endl;
+
+        EV << NOW << " LteSchedulerEnb::rtxscheduleBackground --------------------::[  END RTX-SCHEDULE-BACKGROUND ]::--------------------" << endl;
+
+        return availableBlocks == 0;
+    }
+    catch (std::exception& e) {
+        throw cRuntimeError("Exception in LteSchedulerEnb::rtxscheduleBackground(): %s", e.what());
+    }
+    return false;
+}
+
+unsigned int LteSchedulerEnb::scheduleBgRtx(MacNodeId bgUeId, GHz carrierFrequency, Codeword cw, std::vector<BandLimit> *bandLim, Remote antenna, bool limitBl)
+{
+    try {
+        IBackgroundTrafficManager *bgTrafficManager = mac_->getBackgroundTrafficManager(carrierFrequency);
+        unsigned int bytesPerBlock = bgTrafficManager->getBackloggedUeBytesPerBlock(bgUeId, direction_);
+
+        // get the RTX buffer size
+        unsigned int queueLength = bgTrafficManager->getBackloggedUeBuffer(bgUeId, direction_, true); // in bytes
+        if (queueLength == 0)
+            return 0;
+
+        RbMap allocatedRbMap;
+
+        BandLimitVector tempBandLim;
+        if (bandLim == nullptr) {
+            // Create a vector of band limit using all bands
+            makeUniformBandLimits(tempBandLim, mac_->getCellInfo()->getNumBands(), -2);
+            bandLim = &tempBandLim;
+        }
+
+        EV << NOW << "LteSchedulerEnb::scheduleBgRtx - Node[" << mac_->getMacNodeId() << ", User[" << bgUeId << "]" << endl;
+
+        Codeword allocatedCw = 0;
+
+        // bytes to serve
+        unsigned int toServe = queueLength;
+        // blocks to allocate for each band
+        std::vector<unsigned int> assignedBlocks;
+        // bytes which blocks from the preceding vector are supposed to satisfy
+        std::vector<unsigned int> assignedBytes;
+
+        // end loop signal [same as bytes>0, but more secure]
+        bool finish = false;
+        // for each band
+        unsigned int size = bandLim->size();
+        for (unsigned int i = 0; (i < size) && (!finish); ++i) {
+            // save the band and the relative limit
+            Band b = bandLim->at(i).band_;
+            int limit = bandLim->at(i).limit_.at(cw);
+
+            unsigned int bandAvailableBytes = availableBytesBackgroundUe(bgUeId, antenna, b, direction_, carrierFrequency, (limitBl) ? limit : -1); // available space (in bytes)
+
+            // use the provided limit as cap for available bytes, if it is not set to unlimited
+            if (limit >= 0)
+                bandAvailableBytes = limit < (int)bandAvailableBytes ? limit : bandAvailableBytes;
+
+            EV << NOW << " LteSchedulerEnb::scheduleBgRtx BAND " << b << endl;
+            EV << NOW << " LteSchedulerEnb::scheduleBgRtx total bytes:" << queueLength << " still to serve: " << toServe << " bytes" << endl;
+            EV << NOW << " LteSchedulerEnb::scheduleBgRtx Available: " << bandAvailableBytes << " bytes" << endl;
+
+            unsigned int servedBytes = 0;
+            // there's no room on current band for serving the entire request
+            if (bandAvailableBytes < toServe) {
+                // record the amount of served bytes
+                servedBytes = bandAvailableBytes;
+                // the request can be fully satisfied
+            }
+            else {
+                // record the amount of served bytes
+                servedBytes = toServe;
+                // signal end loop - all data have been serviced
+                finish = true;
+            }
+
+            unsigned int servedBlocks = ceil((double)servedBytes / bytesPerBlock);
+
+            // update the bytes counter
+            toServe -= servedBytes;
+            // update the structures
+            assignedBlocks.push_back(servedBlocks);
+            assignedBytes.push_back(servedBytes);
+        }
+
+        if (toServe > 0) {
+            // process couldn't be served - no sufficient space on available bands
+            EV << NOW << " LteSchedulerEnb::scheduleBgRtx Unavailable space for serving node " << bgUeId << endl;
+            return 0;
+        }
+        else {
+            std::map<Band, unsigned int> allocatedRbMapEntry;
+
+            // record the allocation
+            unsigned int size = assignedBlocks.size();
+            unsigned int allocatedBytes = 0;
+            for (unsigned int i = 0; i < size; ++i) {
+                allocatedRbMapEntry[i] = 0;
+
+                // For each LB for which blocks have been allocated
+                Band b = bandLim->at(i).band_;
+
+                allocatedBytes += assignedBytes.at(i);
+                allocatedRbMapEntry[i] += assignedBlocks.at(i);
+
+                EV << "\t Cw->" << allocatedCw << "/" << MAX_CODEWORDS << endl;
+                //! handle multi-codeword allocation
+                if (allocatedCw != MAX_CODEWORDS) {
+                    EV << NOW << " LteSchedulerEnb::scheduleBgRtx - adding " << assignedBlocks.at(i) << " to band " << i << endl;
+                    allocator_->addBlocks(antenna, b, bgUeId, assignedBlocks.at(i), assignedBytes.at(i));
+                }
+            }
+
+            // signal a retransmission
+
+            // mark codeword as used
+            if (allocatedCws_.find(bgUeId) != allocatedCws_.end())
+                allocatedCws_.at(bgUeId)++;
+            else
+                allocatedCws_[bgUeId] = 1;
+
+            EV << NOW << " LteSchedulerEnb::scheduleBgRtx: " << allocatedBytes << " bytes served! " << endl;
+
+            // update rb map
+            allocatedRbMap[antenna] = allocatedRbMapEntry;
+
+            // uplink scheduler only: if uplink interference is enabled, mark the
+            // occupation in the ul transmission map (for ul interference computation purposes)
+            if (direction_ == UL) {
+                ChannelModelBase *channelModel = mac_->getPhy()->getChannelModel(carrierFrequency);
+                if (channelModel->isUplinkInterferenceEnabled())
+                    binder_->storeUlTransmissionMap(carrierFrequency, antenna, allocatedRbMap, bgUeId, mac_->getMacCellId(), bgTrafficManager->getTrafficGenerator(bgUeId), UL);
+            }
+
+            return allocatedBytes;
+        }
+    }
+    catch (std::exception& e) {
+        throw cRuntimeError("Exception in LteSchedulerEnb::scheduleBgRtx(): %s", e.what());
+    }
+    return 0;
 }
 
 } //namespace

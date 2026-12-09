@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -22,21 +23,20 @@ module BaseStationStatsCollector like IStatsCollector
         string collectorType = default("eNBStatsCollector");
 
         string macModule = default("^.cellularNic.mac");
-        string pdcpModule = default("^.cellularNic.pdcp");
         string cellInfoModule = default("^.cellinfo");
-        string rlcUmModule = default("^.cellularNic.rlc.um");
+        string rlcUmModule = default("^.cellularNic.rlcMux");
         string packetFlowObserverModule = default("^.cellularNic.packetFlowObserver");
 
         bool movingAverage = default(false);
 
-        // used to calculate l2meas as averages
+        // Used to calculate l2meas as averages
         int prbUsagePeriods = default(15);
         int dataVolumePeriods = default(15);
         int activeUserPeriods = default(15); //10*100ms = 1s
         int discardRatePeriods = default(15);
         int tPutPeriods = default(15);
 
-        // period duration for each l2 meas
+        // Period duration for each l2 meas
         double prbUsagePeriod @unit(s) = default(0.01s); // TTI period
         double activeUserPeriod @unit(s) = default(0.1s);
         double dataVolumePeriod @unit(s) = default(0.5s);

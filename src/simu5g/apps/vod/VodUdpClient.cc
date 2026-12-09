@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -59,6 +60,8 @@ void VodUdpClient::initialize(int stage)
 
     cMessage *timer = new cMessage("Timer");
     scheduleAt(simTime(), timer);
+
+    WATCH(totalRcvdBytes_);
 }
 
 void VodUdpClient::finish()
@@ -132,17 +135,33 @@ void VodUdpClient::handleMessage(cMessage *msg)
         int localPort = par("localPort");
         socket.setOutputGate(gate("socketOut"));
         socket.bind(localPort);
+        socket.setCallback(this);
         int tos = par("tos");
         if (tos != -1)
             socket.setTos(tos);
         delete msg;
     }
-    else if (opp_stringbeginswith(msg->getName(), "VoDPacket")) {
-        receiveStream(check_and_cast<inet::Packet *>(msg)->peekAtFront<VoDPacket>().get());
-        delete msg;
+    else {
+        socket.processMessage(msg);
     }
-    else
-        delete msg;
+}
+
+void VodUdpClient::socketDataArrived(UdpSocket *socket, Packet *packet)
+{
+    if (opp_stringbeginswith(packet->getName(), "VoDPacket")) {
+        receiveStream(packet->peekAtFront<VoDPacket>().get());
+    }
+    delete packet;
+}
+
+void VodUdpClient::socketErrorArrived(UdpSocket *socket, Indication *indication)
+{
+    EV_WARN << "Ignoring UDP error report " << indication->getName() << endl;
+    delete indication;
+}
+
+void VodUdpClient::socketClosed(UdpSocket *socket)
+{
 }
 
 void VodUdpClient::receiveStream(const VoDPacket *msg)

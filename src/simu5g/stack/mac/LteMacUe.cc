@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -11,7 +12,6 @@
 
 #include "simu5g/stack/mac/LteMacUe.h"
 
-#include <inet/networklayer/ipv4/Ipv4InterfaceData.h>
 
 #include "simu5g/corenetwork/statsCollector/UeStatsCollector.h"
 #include "simu5g/stack/mac/buffer/LteMacBuffer.h"
@@ -21,9 +21,11 @@
 #include "simu5g/stack/mac/packet/LteRac_m.h"
 #include "simu5g/stack/mac/packet/LteSchedulingGrant.h"
 #include "simu5g/stack/mac/scheduler/LteSchedulerUeUl.h"
+#include "simu5g/stack/mac/scheduler/LcgScheduler.h"
 #include "simu5g/stack/rlc/packet/LteRlcPdu_m.h"
 #include "simu5g/stack/rlc/packet/LteRlcNewDataTag_m.h"
 #include "simu5g/stack/rlc/packet/PdcpTrackingTag_m.h"
+#include "simu5g/stack/packetFlowObserver/PacketFlowSignals.h"
 
 namespace simu5g {
 
@@ -56,8 +58,28 @@ void LteMacUe::initialize(int stage)
 {
     LteMacBase::initialize(stage);
     if (stage == inet::INITSTAGE_LOCAL) {
-        bool isNr = strcmp(getFullName(), "nrMac") == 0;
-        nodeId_ = MacNodeId(networkNode_->par(isNr ? "nrMacNodeId" : "macNodeId").intValue());
+        nodeId_ = MacNodeId(par("macNodeId").intValue());
+
+        numPreambles_ = par("numPreambles");
+        maxRacTryouts_ = par("maxRacAttempts");
+        minRacBackoff_ = par("racBackoffMin");
+        maxRacBackoff_ = par("racBackoffMax");
+        raRespWinStart_ = par("raResponseWindow");
+        bsrRtxTimerStart_ = par("retxBsrTimer");
+
+        WATCH(firstTx);
+        WATCH(soFrontIsContinuation_);
+        WATCH(currentHarq_);
+        WATCH(periodCounter_);
+        WATCH(expirationCounter_);
+        WATCH(requestedSdus_);
+        WATCH(racRequested_);
+        WATCH(racBackoffTimer_);
+        WATCH(currentRacTry_);
+        WATCH(raRespTimer_);
+        WATCH(bsrRtxTimer_);
+        WATCH(bsrTriggered_);
+        WATCH(emptyScheduleList_);
     }
     else if (stage == INITSTAGE_SIMU5G_MAC_SCHEDULER_CREATION) {
         cellId_ = binder_->getServingNode(nodeId_);
@@ -65,7 +87,7 @@ void LteMacUe::initialize(int stage)
     else if (stage == inet::INITSTAGE_NETWORK_LAYER) {
 
         // display node ID above module icon
-        getDisplayString().setTagArg("t", 0, opp_stringf("nodeId=%d", nodeId_).c_str());
+        getDisplayString().setTagArg("t", 0, opp_stringf("nodeId=%d", num(nodeId_)).c_str());
 
         // Insert UeInfo in the Binder
         UeInfo *info = new UeInfo();
@@ -109,23 +131,6 @@ void LteMacUe::initialize(int stage)
                 EV << "I am a UE with node id: " << nodeId_ << " and the base station with id: " << cellId_ << " has a different type" << endl;
                 // TODO: is this a valid check or is the collector module possible here:    ASSERT(par("collectorModule").isEmptyString());
             }
-        }
-
-        // find interface entry and use its address
-        NetworkInterface *iface = findContainingNicModule(this);
-        if (iface == nullptr)
-            throw new cRuntimeError("no interface entry for lte interface - cannot bind node id [%hu]", num(nodeId_));
-
-        auto ipv4if = iface->getProtocolData<Ipv4InterfaceData>();
-        if (ipv4if == nullptr)
-            throw new cRuntimeError("no Ipv4 interface data - cannot bind node id [%hu]", num(nodeId_));
-        binder_->setMacNodeId(ipv4if->getIPAddress(), nodeId_);
-
-        // for emulation mode
-        const char *extHostAddress = networkNode_->par("extHostAddress").stringValue();
-        if (strcmp(extHostAddress, "") != 0) {
-            // register the address of the external host to enable forwarding
-            binder_->setMacNodeId(Ipv4Address(extHostAddress), nodeId_);
         }
     }
     else if (stage == INITSTAGE_SIMU5G_BINDER_ACCESS) {
@@ -185,6 +190,10 @@ int LteMacUe::macSduRequest()
     std::vector<unsigned int> allocatedBytes;
 
     for (auto& grant : schedulingGrant_) {
+        // skip if this is not the turn of this carrier
+        if (!isCarrierActive(grant.first))
+            continue;
+
         if (grant.second == nullptr)
             continue;
 
@@ -194,6 +203,10 @@ int LteMacUe::macSduRequest()
 
     // Ask for a MAC sdu for each scheduled user on each codeword
     for (auto& [carrierFreq, scheduleList] : scheduleList_) {
+        // skip if this is not the turn of this carrier
+        if (!isCarrierActive(carrierFreq))
+            continue;
+
         LteMacScheduleList::const_iterator it;
         for (const auto& it : *scheduleList) {
             MacCid destCid = it.first.first;
@@ -212,19 +225,31 @@ int LteMacUe::macSduRequest()
 
                 EV << NOW << " LteMacUe::macSduRequest - cid[" << destCid << "] - sdu size[" << bit->second << "B] - " << allocatedBytes[cw] << " bytes left on codeword " << cw << endl;
 
-                // send the request message to the upper layer
-                // TODO: Replace by tag
-                auto pkt = new Packet("LteMacSduRequest");
-                auto macSduRequest = makeShared<LteMacSduRequest>();
-                macSduRequest->setChunkLength(b(1)); // TODO: should be 0
-                macSduRequest->setUeId(destId);
-                macSduRequest->setLcid(destCid.getLcid());
-                macSduRequest->setSduSize(bit->second);
-                pkt->insertAtFront(macSduRequest);
-                *(pkt->addTag<FlowControlInfo>()) = connDescOut_[destCid].flowInfo.toFlowControlInfo();
-                sendUpperPackets(pkt);
+                // NR-SO connections fill the grant with several one-SDU/segment PDUs;
+                // issue one request per planned PDU so the MAC PDU multiplexes them.
+                // LTE-FI fills the grant with a single concatenated PDU (one request).
+                const std::vector<unsigned int> *soSizes = lcgScheduler_[carrierFreq]->getScheduledSoPduSizes(destCid);
+                std::vector<unsigned int> reqSizes;
+                if (soSizes != nullptr && !soSizes->empty())
+                    reqSizes = *soSizes;
+                else
+                    reqSizes.push_back(bit->second);
 
-                numRequestedSdus++;
+                for (unsigned int reqSize : reqSizes) {
+                    // send the request message to the upper layer
+                    // TODO: Replace by tag
+                    auto pkt = new Packet("LteMacSduRequest");
+                    auto macSduRequest = makeShared<LteMacSduRequest>();
+                    macSduRequest->setChunkLength(b(1)); // TODO: should be 0
+                    macSduRequest->setUeId(destId);
+                    macSduRequest->setLcid(destCid.getLcid());
+                    macSduRequest->setSduSize(reqSize);
+                    pkt->insertAtFront(macSduRequest);
+                    *(pkt->addTag<FlowControlInfo>()) = connDescOut_[destCid].flowInfo.toFlowControlInfo();
+                    sendUpperPackets(pkt);
+
+                    numRequestedSdus++;
+                }
             }
         }
     }
@@ -233,22 +258,55 @@ int LteMacUe::macSduRequest()
     return numRequestedSdus;
 }
 
+UnitList LteMacUe::reserveTxHarqUnits(LteHarqBufferTx *txBuf, Direction dir)
+{
+    // synchronous H-ARQ: use the empty units of the current process
+    return txBuf->getEmptyUnits(currentHarq_);
+}
+
+bool LteMacUe::isUlGrantBlockedByHarq(GHz carrierFrequency)
+{
+    auto git = schedulingGrant_.find(carrierFrequency);
+    if (git == schedulingGrant_.end() || git->second == nullptr || git->second->getDirection() != UL)
+        return false;
+
+    // a buffer that does not exist yet is created empty by macPduMake()
+    auto cit = harqTxBuffers_.find(carrierFrequency);
+    if (cit == harqTxBuffers_.end())
+        return false;
+    auto hit = cit->second.find(getMacCellId());
+    if (hit == cit->second.end())
+        return false;
+
+    // a new transmission needs its process completely empty, not just a free unit in it
+    UnitList units = reserveTxHarqUnits(hit->second, UL);
+    return units.second.empty() || !hit->second->getProcess(units.first)->isEmpty();
+}
+
 bool LteMacUe::bufferizePacket(cPacket *cpkt)
 {
     auto pkt = check_and_cast<Packet *>(cpkt);
-
-    if (pkt->getBitLength() <= 1) { // no data in this packet - should not be buffered
-        delete pkt;
-        return false;
-    }
 
     pkt->setTimestamp();           // add timestamp with current time to packet
 
     auto lteInfo = pkt->getTagForUpdate<FlowControlInfo>();
 
     // obtain the cid from the packet information
-    MacCid cid = MacCid(lteInfo->getDestId(), lteInfo->getLcid());
-    ASSERT(connDescOut_.find(cid) != connDescOut_.end());
+    MacCid cid = MacCid(lteInfo->getDestId(), drbIdToLcid(lteInfo->getDrbId()));
+
+    bool isNewDataInd = pkt->findTag<LteRlcNewDataTag>() != nullptr;
+
+    // For RLC-AM, status reports need an outgoing connection in the reverse
+    // direction; create it on demand. A non-notification packet with no
+    // connection is a stale segment and is discarded.
+    if (connDescOut_.find(cid) == connDescOut_.end()) {
+        if (!isNewDataInd) {
+            delete pkt;
+            return false;
+        }
+        FlowDescriptor desc = FlowDescriptor::fromFlowControlInfo(*lteInfo);
+        createOutgoingConnection(cid, desc);
+    }
 
     OutgoingConnectionInfo& connInfo = connDescOut_.at(cid);
     LteMacQueue *queue = connInfo.queue;
@@ -268,6 +326,11 @@ bool LteMacUe::bufferizePacket(cPacket *cpkt)
         return true;    // notify the activation of the connection
     }
 
+    if (pkt->getBitLength() <= 1) { // no data in this packet - should not be buffered
+        delete pkt;
+        return false;
+    }
+
     // this is a MAC SDU, buffer it in the MAC buffer
     bool dropped = !queue->pushBack(pkt);
 
@@ -282,9 +345,10 @@ bool LteMacUe::bufferizePacket(cPacket *cpkt)
         emit(signal, sample);
 
         // discard the RLC
-        if (packetFlowObserver_ != nullptr) {
-            unsigned int rlcSno = check_and_cast<LteRlcUmDataPdu *>(pkt)->getPduSequenceNumber();
-            packetFlowObserver_->discardRlcPdu(lteInfo->getLcid(), rlcSno);
+        if (hasListeners(rlcPduDiscardedSignal_)) {
+            unsigned int rlcSno = pkt->peekAtFront<LteRlcDataPdu>()->getPduSequenceNumber();
+            RlcDiscardSignalInfo discardInfo(ctrlInfoToTxDrbKey(lteInfo.get()), rlcSno);
+            emit(rlcPduDiscardedSignal_, &discardInfo);
         }
 
         delete pkt;
@@ -297,89 +361,225 @@ bool LteMacUe::bufferizePacket(cPacket *cpkt)
     return true;
 }
 
+int64_t LteMacUe::computeUlBsrSize() const
+{
+    int64_t sizes[NUM_LCGS];
+    computeUlBsrSizes(sizes);
+    int64_t total = 0;
+    for (unsigned short g = 0; g < NUM_LCGS; g++)
+        total += sizes[g];
+    return total;
+}
+
+int64_t LteMacUe::computeConnectionBacklog(MacCid cid) const
+{
+    unsigned int occupancy = connDescOut_.at(cid).buffer->getQueueOccupancy();
+    if (occupancy == 0)
+        return 0;
+    RlcMode rlcMode = getLogicalChannelConfig(cid).rlcMode;
+    if (rlcMode == UM)
+        return occupancy + RLC_HEADER_UM;
+    if (rlcMode == AM)
+        return occupancy + RLC_HEADER_AM;
+    return occupancy;
+}
+
+void LteMacUe::computeUlBsrSizes(int64_t sizes[NUM_LCGS]) const
+{
+    // The backlog to report to the eNB, by logical channel group: EVERY uplink
+    // connection's backlog -- whether or not the connection was scheduled in this
+    // TTI -- under the group its logical channel belongs to.
+    std::fill(sizes, sizes + NUM_LCGS, 0);
+    for (const auto& [cid, connInfo] : connDescOut_) {
+        if (connInfo.flowInfo.getDirection() != UL)
+            continue;
+        int64_t backlog = computeConnectionBacklog(cid);
+        if (backlog == 0)
+            continue;
+        const LogicalChannelConfig& lcConfig = getLogicalChannelConfig(cid);
+        ASSERT(num(lcConfig.lcg) < NUM_LCGS);
+        sizes[num(lcConfig.lcg)] += backlog;
+    }
+}
+
+void LteMacUe::fillBsr(MacBsr *bsr) const
+{
+    int64_t sizes[NUM_LCGS];
+    computeUlBsrSizes(sizes);
+    int64_t total = 0;
+    bsr->setLcgSizeArraySize(NUM_LCGS);
+    for (unsigned short g = 0; g < NUM_LCGS; g++) {
+        bsr->setLcgSize(g, sizes[g]);
+        total += sizes[g];
+    }
+    bsr->setSize(total);
+    bsr->setTimestamp(simTime().dbl());
+}
+
+bool LteMacUe::buildStandaloneBsr()
+{
+    // handleSelfMessage() calls macPduMake() when a grant arrives with nothing
+    // scheduled, precisely so the grant can carry a buffer status report. The SDU
+    // loop has no schedule entry to hang a PDU on, so unless one is built here
+    // that report is never produced and the grant is wasted.
+    for (auto& [carrierFreq, grant] : schedulingGrant_) {
+        // skip if this is not the turn of this carrier
+        if (!isCarrierActive(carrierFreq))
+            continue;
+
+        if (grant == nullptr || grant->getDirection() != UL || !emptyScheduleList_)
+            continue;
+
+        // the first carrier whose grant matches decides
+        if (!isBsrPending())
+            return false;
+
+        // Reported whatever the size: a zero report is the defined way to tell the
+        // scheduler the buffers are empty (TS 36.321 / TS 38.321 5.4.5), and the
+        // specs cancel a BSR on inclusion in a PDU, never because it would be zero.
+        auto macPkt = new Packet("LteMacPdu");
+        auto header = makeShared<LteMacPdu>();
+        header->setHeaderLength(MAC_HEADER);
+
+        MacBsr *bsr = new MacBsr();
+        fillBsr(bsr);
+        int64_t size = bsr->getSize();
+        header->pushCe(bsr);
+        macPkt->insertAtFront(header);
+
+        auto info = macPkt->addTagIfAbsent<UserControlInfo>();
+        info->setSourceId(getMacNodeId());
+        info->setDestId(getMacCellId());
+        info->setDirection(UL);
+        info->setPacketLcid(SHORT_BSR);
+        info->setCarrierFrequency(carrierFreq);
+        info->setUserTxParams(grant->getUserTxParams()->dup());
+        macPkt->setTimestamp(NOW);
+
+        cancelBsr();
+        macPduList_[carrierFreq][{getMacCellId(), 0}] = macPkt;
+        EV << "LteMacUe::buildStandaloneBsr - BSR-only PDU created, size " << size << endl;
+        return true;
+    }
+    return false;
+}
+
+Packet *LteMacUe::createUlMacPdu(MacCid destCid, GHz carrierFreq, MacNodeId destId)
+{
+    auto macPkt = new Packet("LteMacPdu");
+    auto header = makeShared<LteMacPdu>();
+    header->setHeaderLength(MAC_HEADER);
+    macPkt->insertAtFront(header);
+
+    auto info = macPkt->addTagIfAbsent<UserControlInfo>();
+    info->setSourceId(getMacNodeId());
+    info->setDestId(destId);
+    info->setDirection(UL);
+    info->setUserTxParams(schedulingGrant_[carrierFreq]->getUserTxParams()->dup());
+    /*
+     * @author Alessandro Noferi
+     * retrieve the grantId from the grant object in schedulingGrant_[carrierFreq]
+     * and add it as tag for this macPkt.
+     *
+     * This is useful at eNB side to calculate the packet delay
+     */
+    info->setGrantId(schedulingGrant_[carrierFreq]->getGrantId());
+    info->setCarrierFrequency(carrierFreq);
+    // Declare which kind of BSR this PDU may carry. Left unset, the field keeps its
+    // LCID_NONE default (65535), which is not a BsrType at all -- and the eNB keys
+    // its BSR virtual buffers by it (see LteMacEnb::bsrCeCid). NrMacUe and the D2D
+    // MAC have always stamped it; this is the LTE UE catching up.
+    info->setPacketLcid(SHORT_BSR);
+
+    macPkt->setTimestamp(NOW);
+    return macPkt;
+}
+
 void LteMacUe::macPduMake(MacCid cid)
 {
-    int64_t size = 0;
+    int64_t bsrSize = 0;
 
     macPduList_.clear();
 
+    bool bsrAlreadyMade = buildStandaloneBsr();
+    const bool standaloneBsr = bsrAlreadyMade;
+
     // Build a MAC PDU for each scheduled user on each codeword
-    for (auto [carrierFreq, schList] : scheduleList_) {
-        Packet *macPkt = nullptr;
+    if (!bsrAlreadyMade) {
+        for (auto [carrierFreq, schList] : scheduleList_) {
+            // skip if this is not the turn of this carrier
+            if (!isCarrierActive(carrierFreq))
+                continue;
 
-        for (auto& item : *schList) {
-            MacCid destCid = item.first.first;
-            Codeword cw = item.first.second;
+            for (auto& item : *schList) {
+                MacCid destCid = item.first.first;
+                Codeword cw = item.first.second;
+                unsigned int sduPerCid = item.second;
 
-            // from a UE perspective, the destId is always the one of the eNB
-            MacNodeId destId = getMacCellId();
+                if (shouldSkipScheduleEntry(sduPerCid))
+                    continue;
 
-            std::pair<MacNodeId, Codeword> pktId = {destId, cw};
-            unsigned int sduPerCid = item.second;
+                MacNodeId destId = pduDestId(destCid);
+                std::pair<MacNodeId, Codeword> pktId = {destId, cw};
 
-            if (macPduList_.find(carrierFreq) == macPduList_.end()) {
-                MacPduList newList;
-                macPduList_[carrierFreq] = newList;
+                if (macPduList_.find(carrierFreq) == macPduList_.end()) {
+                    MacPduList newList;
+                    macPduList_[carrierFreq] = newList;
+                }
+                auto pit = macPduList_[carrierFreq].find(pktId);
+
+                // No packets for this user on this codeword
+                Packet *macPkt;
+                if (pit == macPduList_[carrierFreq].end()) {
+                    macPkt = createUlMacPdu(destCid, carrierFreq, destId);
+                    macPduList_[carrierFreq][pktId] = macPkt;
+                }
+                else {
+                    macPkt = pit->second;
+                }
+
+                while (sduPerCid > 0) {
+                    // Add SDU to PDU
+                    // Find Mac Pkt
+
+                    if (connDescOut_.find(destCid) == connDescOut_.end())
+                        throw cRuntimeError("Unable to find mac buffer for cid %s", destCid.str().c_str());
+
+                    OutgoingConnectionInfo& connInfo = connDescOut_.at(destCid);
+                    if (connInfo.queue->isEmpty()) {
+                        // an SO-framing (NR) bearer may legitimately run dry here: the
+                        // scheduler counts segments, not whole SDUs
+                        if (getLogicalChannelConfig(destCid).soFraming)
+                            break;
+                        throw cRuntimeError("Empty buffer for cid %s, while expected SDUs were %d", destCid.str().c_str(), sduPerCid);
+                    }
+
+                    auto pkt = check_and_cast<Packet *>(connInfo.queue->popFront());
+
+                    // multicast support: carry the group id from the MAC SDU to the MAC PDU
+                    if (auto flowInfo = pkt->findTag<FlowControlInfo>()) {
+                        MacNodeId groupId = flowInfo->getD2dGroupId();
+                        if (groupId != NODEID_NONE) // for unicast, group id is NONE
+                            macPkt->getTagForUpdate<UserControlInfo>()->setPacketMulticastGroupId(groupId);
+                    }
+
+                    drop(pkt);
+
+                    // Remove PdcpTrackingTag as it's no longer needed below MAC layer.
+                    // Must happen before pushSdu(), which clears the SDU's tags and then
+                    // deliberately re-attaches this one.
+                    // TODO It won't succeed if tag is on a packet *inside* an lteRlcFragment,
+                    // but removing those would be very complicated. Tag will be removed anyway
+                    // on the receiver side.
+                    pkt->removeTagIfPresent<PdcpTrackingTag>();
+
+                    auto macPdu = macPkt->removeAtFront<LteMacPdu>();
+
+                    macPdu->pushSdu(pkt, destCid.getLcid());
+                    macPkt->insertAtFront(macPdu);
+                    sduPerCid--;
+                }
             }
-            auto pit = macPduList_[carrierFreq].find(pktId);
-
-            // No packets for this user on this codeword
-            if (pit == macPduList_[carrierFreq].end()) {
-                macPkt = new Packet("LteMacPdu");
-                auto header = makeShared<LteMacPdu>();
-                header->setHeaderLength(MAC_HEADER);
-                macPkt->insertAtFront(header);
-
-                macPkt->addTagIfAbsent<UserControlInfo>()->setSourceId(getMacNodeId());
-                macPkt->addTagIfAbsent<UserControlInfo>()->setDestId(destId);
-                macPkt->addTagIfAbsent<UserControlInfo>()->setDirection(UL);
-                macPkt->addTagIfAbsent<UserControlInfo>()->setUserTxParams(schedulingGrant_[carrierFreq]->getUserTxParams()->dup());
-                /*
-                 * @author Alessandro Noferi
-                 * retrieve the grantId from the grant object in schedulingGrant_[carrierFreq]
-                 * and add it as tag for this macPkt.
-                 *
-                 * This is useful at eNB side to calculate the packet delay
-                 */
-                macPkt->addTagIfAbsent<UserControlInfo>()->setGrantId(schedulingGrant_[carrierFreq]->getGrantId());
-                macPkt->addTagIfAbsent<UserControlInfo>()->setCarrierFrequency(carrierFreq);
-
-                //macPkt->setControlInfo(uinfo);
-                macPkt->setTimestamp(NOW);
-                macPduList_[carrierFreq][pktId] = macPkt;
-            }
-            else {
-                macPkt = pit->second;
-            }
-
-            while (sduPerCid > 0) {
-                // Add SDU to PDU
-                // Find Mac Pkt
-
-                if (connDescOut_.find(destCid) == connDescOut_.end())
-                    throw cRuntimeError("Unable to find mac buffer for cid %s", destCid.str().c_str());
-
-                OutgoingConnectionInfo& connInfo = connDescOut_.at(destCid);
-                if (connInfo.queue->isEmpty())
-                    throw cRuntimeError("Empty buffer for cid %s, while expected SDUs were %d", destCid.str().c_str(), sduPerCid);
-
-                auto pkt = check_and_cast<Packet *>(connInfo.queue->popFront());
-                drop(pkt);
-
-                // Remove PdcpTrackingTag as it's no longer needed below MAC layer
-                // TODO It won't succeed if tag is on a packet *inside* an lteRlcFragment,
-                // but removing those would be very complicated. Tag will be removed anyway
-                // on the receiver side.
-                pkt->removeTagIfPresent<PdcpTrackingTag>();
-
-                auto macPdu = macPkt->removeAtFront<LteMacPdu>();
-
-                macPdu->pushSdu(pkt);
-                macPkt->insertAtFront(macPdu);
-                sduPerCid--;
-            }
-            // consider virtual buffers to compute BSR size
-            size += connDescOut_.at(destCid).buffer->getQueueOccupancy();
         }
     }
 
@@ -387,6 +587,10 @@ void LteMacUe::macPduMake(MacCid cid)
 
     for (auto& lit : macPduList_) {
         GHz carrierFreq = lit.first;
+
+        // skip if this is not the turn of this carrier
+        if (!isCarrierActive(carrierFreq))
+            continue;
 
         if (harqTxBuffers_.find(carrierFreq) == harqTxBuffers_.end()) {
             HarqTxBuffers newHarqTxBuffers;
@@ -399,6 +603,11 @@ void LteMacUe::macPduMake(MacCid cid)
             MacNodeId destId = pit.first.first;
             Codeword cw = pit.first.second;
 
+            // The direction is read back off the PDU rather than assumed UL: at an LTE
+            // UE createUlMacPdu() stamped UL there, so this is the same value, and the
+            // D2D leg needs the real one for both the buffer and the H-ARQ policy.
+            Direction dir = (Direction)pit.second->getTag<UserControlInfo>()->getDirection();
+
             // Check if the HarqTx buffer already exists for the destId
             // Get a reference for the destId TXBuffer
             LteHarqBufferTx *txBuf;
@@ -410,14 +619,13 @@ void LteMacUe::macPduMake(MacCid cid)
             else {
                 // the tx buffer does not exist yet for this mac node id, create one
                 // FIXME: hb is never deleted
-                LteHarqBufferTx *hb = new LteHarqBufferTx(binder_, (unsigned int)ENB_TX_HARQ_PROCESSES, this,
-                        check_and_cast<LteMacBase *>(binder_->getMacByNodeId(cellId_)));
+                LteHarqBufferTx *hb = createTxHarqBuffer(destId, dir);
                 harqTxBuffers[destId] = hb;
                 txBuf = hb;
             }
 
             // search for an empty unit within the current HARQ process
-            UnitList txList = txBuf->getEmptyUnits(currentHarq_);
+            UnitList txList = reserveTxHarqUnits(txBuf, dir);
             EV << "LteMacUe::macPduMake - [Used Acid=" << (unsigned int)txList.first << "] , [curr=" << (unsigned int)currentHarq_ << "]" << endl;
 
             auto macPkt = pit.second;
@@ -428,84 +636,26 @@ void LteMacUe::macPduMake(MacCid cid)
             // has to be sent even if there is no data in the user's queues. In few words, a BSR is always
             // triggered and has to be sent when there are enough resources
 
-            // TODO implement differentiated BSR attach
-            //
-            //            // if there's enough space for a LONG BSR, send it
-            //            if( (availableBytes >= LONG_BSR_SIZE) ) {
-            //                // Create a PDU if data were not scheduled
-            //                if (pdu==0)
-            //                    pdu = new LteMacPdu();
-            //
-            //                if(LteDebug::trace("LteSchedulerUeUl::schedule") || LteDebug::trace("LteSchedulerUeUl::schedule@bsrTracing"))
-            //                    fprintf(stderr, "%.9f LteSchedulerUeUl::schedule - node %hu, sending a Long BSR...\n",NOW,nodeId);
-            //
-            //                // create a full BSR
-            //                pdu->ctrlPush(fullBufferStatusReport());
-            //
-            //                // do not reset BSR flag
-            //                mac_->bsrTriggered() = true;
-            //
-            //                availableBytes -= LONG_BSR_SIZE;
-            //
-            //            }
-            //
-            //            // if there's space only for a SHORT BSR and there are scheduled flows, send it
-            //            else if( (mac_->bsrTriggered() == true) && (availableBytes >= SHORT_BSR_SIZE) && (highestBackloggedFlow != -1) ) {
-            //
-            //                // Create a PDU if data were not scheduled
-            //                if (pdu==0)
-            //                    pdu = new LteMacPdu();
-            //
-            //                if(LteDebug::trace("LteSchedulerUeUl::schedule") || LteDebug::trace("LteSchedulerUeUl::schedule@bsrTracing"))
-            //                    fprintf(stderr, "%.9f LteSchedulerUeUl::schedule - node %hu, sending a Short/Truncated BSR...\n",NOW,nodeId);
-            //
-            //                // create a short BSR
-            //                pdu->ctrlPush(shortBufferStatusReport(highestBackloggedFlow));
-            //
-            //                // do not reset BSR flag
-            //                mac_->bsrTriggered() = true;
-            //
-            //                availableBytes -= SHORT_BSR_SIZE;
-            //
-            //            }
-            //            // if there's a BSR triggered but there's not enough space, collect the appropriate statistic
-            //            else if(availableBytes < SHORT_BSR_SIZE && availableBytes < LONG_BSR_SIZE) {
-            //                Stat::put(LTE_BSR_SUPPRESSED_NODE,nodeId,1.0);
-            //                Stat::put(LTE_BSR_SUPPRESSED_CELL,mac_->cellId(),1.0);
-            //            }
-            //            Stat::put (LTE_GRANT_WASTED_BYTES_UL, nodeId, availableBytes);
-            //        }
-            //
-            //        // 4) PDU creation
-            //
-            //        if (pdu!=0) {
-            //
-            //            pdu->cellId() = mac_->cellId();
-            //            pdu->nodeId() = nodeId;
-            //            pdu->direction() = mac::UL;
-            //            pdu->error() = false;
-            //
-            //            if(LteDebug::trace("LteSchedulerUeUl::schedule"))
-            //                fprintf(stderr, "%.9f LteSchedulerUeUl::schedule - node %hu, creating uplink PDU.\n", NOW, nodeId);
-            //
-            //        }
 
-            bool bsrAlreadyMade = false;
             auto macPdu = macPkt->removeAtFront<LteMacPdu>();
-            if (bsrTriggered_) {
-                MacBsr *bsr = new MacBsr();
-
-                bsr->setTimestamp(simTime().dbl());
-                bsr->setSize(size);
-                macPdu->pushCe(bsr);
-
-                bsrTriggered_ = false;
+            // A triggered BSR is reported whatever the remaining size: a zero report is
+            // the defined way (TS 36.321 / TS 38.321 5.4.5, buffer-size index 0) to tell
+            // the scheduler the buffers drained into this very PDU. The specs cancel a
+            // BSR only once it has been included in a PDU, or when the grant cannot fit
+            // the CE -- never because the buffer is empty.
+            if (isBsrPending() && !bsrAlreadyMade) {
+                // report the WHOLE remaining backlog, scheduled connections or not:
+                // this TTI's scheduling has already drained the virtual buffers, so
+                // what they hold now is exactly what the eNB still has to grant for
+                bsrSize = appendBsr(macPdu);
                 bsrAlreadyMade = true;
-
-                EV << "LteMacUe::macPduMake - BSR with size " << size << " created" << endl;
             }
 
-            if (bsrAlreadyMade && size > 0)                                              // this prevents the UE from sending an unnecessary RAC request
+            // While backlog remains after a piggybacked report, keep the BSR
+            // retransmission timer armed so checkRAC() waits for a grant instead of
+            // issuing an unnecessary RAC request. A standalone BSR-only PDU leaves
+            // the timer unarmed.
+            if (bsrAlreadyMade && !standaloneBsr && bsrSize > 0)
                 bsrRtxTimer_ = bsrRtxTimerStart_;
             else
                 bsrRtxTimer_ = 0;
@@ -519,7 +669,12 @@ void LteMacUe::macPduMake(MacCid cid)
             // pdu transmission here (if any)
             // txAcid has HARQ_NONE for non-fillable codeword, acid otherwise
             if (txList.second.empty()) {
-                EV << "macPduMake() : no available process for this MAC PDU in TxHarqBuffer" << endl;
+                // handleSelfMessage() does not use an UL grant without a free process
+                // (isUlGrantBlockedByHarq()). A D2D grant is not checked, so a D2D PDU
+                // can find no free process: it is deleted, and its data is lost.
+                if (dir == UL)
+                    throw cRuntimeError("LteMacUe::macPduMake(): no free H-ARQ process for the UL MAC PDU to node %hu, codeword %u", num(destId), (unsigned int)cw);
+                EV_WARN << "LteMacUe::macPduMake - no free H-ARQ process for this D2D MAC PDU, deleting it" << endl;
                 delete macPkt;
             }
             else {
@@ -527,6 +682,57 @@ void LteMacUe::macPduMake(MacCid cid)
             }
         }
     }
+
+    // The grants take all the data: nothing is left to request resources for, so a
+    // request for data that arrives later does not wait for the end of the response
+    // window of the request that has been served (TS 36.321 / TS 38.321 5.4.4 cancel
+    // the scheduling request and stop its prohibit timer at this point).
+    if (!hasBacklog())
+        raRespTimer_ = 0;
+}
+
+bool LteMacUe::hasBacklog() const
+{
+    for (const auto& [cid, connInfo] : connDescOut_)
+        if (!connInfo.buffer->isEmpty())
+            return true;
+    return false;
+}
+
+LcgScheduler *LteMacUe::createLcgScheduler()
+{
+    return new LcgScheduler(this);
+}
+
+LteHarqBufferTx *LteMacUe::createTxHarqBuffer(MacNodeId destId, Direction dir)
+{
+    if (dir != UL)
+        throw cRuntimeError("LteMacUe::createTxHarqBuffer: direction %s not supported", dirToA(dir).c_str());
+    ASSERT(cellId_ != NODEID_NONE); // a detached UE has no grant, so it makes no PDU
+    return new LteHarqBufferTx(binder_, (unsigned int)harqProcesses_, this,
+            check_and_cast<LteMacBase *>(binder_->getMacByNodeId(cellId_)));
+}
+
+// TODO: implement differentiated BSR attach (TS 36.321 / TS 38.321 5.4.5).
+// This always emits one fixed-size BSR and never looks at how much of the grant is
+// left, so there is no long-vs-short/truncated selection, no "grant too small, BSR
+// suppressed" accounting and no wasted-grant statistic.
+// A sketch of the intended branching (long/short/truncated by remaining available
+// bytes, plus the suppressed and wasted-byte statistics) survives upstream as the
+// commented-out block in v1.5.1:src/simu5g/stack/mac/LteMacUe.cc. It is written
+// against the old LteSchedulerUeUl::schedule and the pre-INET-packet-API data model,
+// so none of it compiles today: a record of the decision structure, not reusable code.
+int64_t LteMacUe::appendBsr(inet::Ptr<LteMacPdu> macPdu)
+{
+    MacBsr *bsr = new MacBsr();
+    fillBsr(bsr);
+    int64_t size = bsr->getSize();
+    macPdu->pushCe(bsr);
+
+    bsrTriggered_ = false;
+
+    EV << "LteMacUe::macPduMake - BSR with size " << size << " created" << endl;
+    return size;
 }
 
 void LteMacUe::macPduUnmake(cPacket *cpkt)
@@ -537,28 +743,30 @@ void LteMacUe::macPduUnmake(cPacket *cpkt)
 
     while (macPdu->hasSdu()) {
         // Extract and send SDU
-        auto upPkt = macPdu->popSdu();
+        LogicalCid lcid;
+        auto upPkt = macPdu->popSdu(lcid);
         take(upPkt);
 
         EV << "LteMacBase: pduUnmaker extracted SDU" << endl;
 
-        // fill FlowControlInfo from stored descriptors
-        auto flowInfo = upPkt->getTag<FlowControlInfo>();
         MacNodeId senderId = userInfo->getSourceId();
-        LogicalCid lcid = flowInfo->getLcid();
         MacCid cid = MacCid(senderId, lcid);
-        EV << "LteMacBase: pduUnmaker extracted SDU" << endl;
-        // ASSERT(connDescIn_.find(cid) != connDescIn_.end());
-        // Note: For a new, dynamically created node which was created after the packet was sent by the source
-        //       the incoming connection has not been created. Therefore, if the incoming connection does not exist
-        //       we discard the packet.
-        upPkt->removeTag<FlowControlInfo>();
-        if (hasIncomingConnection(cid)){
-            *upPkt->addTag<FlowControlInfo>() = connDescIn_[cid].toFlowControlInfo();
-            sendUpperPackets(upPkt);
-        } else {
-            EV << "LteMacBase: no incoming connection for cid " << cid << " - discarding SDU"  << endl;
+
+        // For RLC-AM, status reports arrive in the reverse direction and may not
+        // have an incoming connection. Create one from the stored outgoing connection.
+        if (connDescIn_.find(cid) == connDescIn_.end()) {
+            if (connDescOut_.find(cid) != connDescOut_.end()) {
+                FlowDescriptor desc = connDescOut_.at(cid).flowInfo;
+                desc.setSourceId(senderId);
+                desc.setDestId(getMacNodeId());
+                desc.setDirection(DL);
+                createIncomingConnection(cid, desc);
+            }
         }
+        ASSERT(connDescIn_.find(cid) != connDescIn_.end());
+        *upPkt->addTag<FlowControlInfo>() = connDescIn_[cid].toFlowControlInfo();
+
+        sendUpperPackets(upPkt);
     }
 
     pkt->insertAtFront(macPdu);
@@ -594,11 +802,9 @@ void LteMacUe::handleSelfMessage()
     EV << "----- UE MAIN LOOP -----" << endl;
 
     // extract PDUs from all HARQ RX buffers and pass them to unmaker
-    for (auto& [carrierFreq, harqRxBuffer] : harqRxBuffers_) {
-        std::list<Packet *> pduList;
-
-        for (auto& [nodeId, harqBuffer] : harqRxBuffer) {
-            pduList = harqBuffer->extractCorrectPdus();
+    for (auto& [carrierFreq, harqRxMap] : harqRxBuffers_) {
+        for (auto& [nodeId, rxBuffer] : harqRxMap) {
+            std::list<Packet *> pduList = rxBuffer->extractCorrectPdus();
             while (!pduList.empty()) {
                 auto pdu = pduList.front();
                 pduList.pop_front();
@@ -607,18 +813,15 @@ void LteMacUe::handleSelfMessage()
         }
     }
 
-    EV << NOW << "LteMacUe::handleSelfMessage " << nodeId_ << " - HARQ process " << (unsigned int)currentHarq_ << endl;
-    // updating current HARQ process for next TTI
+    EV << NOW << " LteMacUe::handleSelfMessage " << nodeId_ << " - HARQ process " << (unsigned int)currentHarq_ << endl;
 
     // no grant available - if user has backlogged data, it will trigger scheduling request
     // no HARQ counter is updated since no transmission is sent.
 
     bool noSchedulingGrants = true;
-    for (auto& git : schedulingGrant_) {
-        if (git.second != nullptr) {
+    for (const auto& git : schedulingGrant_) {
+        if (git.second != nullptr)
             noSchedulingGrants = false;
-            break;
-        }
     }
 
     if (noSchedulingGrants) {
@@ -626,8 +829,7 @@ void LteMacUe::handleSelfMessage()
 
         // if necessary, a RAC request will be sent to obtain a grant
         checkRAC();
-
-        // TODO ensure all operations are done before return ( i.e. move H-ARQ RX purge before this point)
+        // TODO ensure all operations done before return (i.e. move H-ARQ RX purge before this point)
     }
     else {
         bool periodicGrant = false;
@@ -642,6 +844,7 @@ void LteMacUe::handleSelfMessage()
                 if (--expirationCounter_[carrierFreq] < 0) {
                     // Periodic grant is expired
                     git.second = nullptr;
+                    // if necessary, a RAC request will be sent to obtain a grant
                     checkRac = true;
                 }
                 else if (--periodCounter_[carrierFreq] > 0) {
@@ -669,58 +872,83 @@ void LteMacUe::handleSelfMessage()
 
     scheduleList_.clear();
     requestedSdus_ = 0;
-    if (!noSchedulingGrants) { // if a grant is configured for at least one carrier
+    if (!noSchedulingGrants) { // if a grant is configured
         if (!firstTx) {
             EV << "\t currentHarq_ counter initialized " << endl;
             firstTx = true;
-            // the eNB will receive the first PDU in 2 TTIs, thus initializing ACID to 0
-            currentHarq_ = UE_TX_HARQ_PROCESSES - 2;
+            // the eNB will receive the first PDU in 2 TTI, thus initializing acid to 0
+            currentHarq_ = harqProcesses_ - 2;
         }
 
         EV << NOW << " LteMacUe::handleSelfMessage " << nodeId_ << " entered scheduling" << endl;
 
         bool retx = false;
 
-        for (auto& [carrierFrequency, harqTxBuffer] : harqTxBuffers_) {
+        LteHarqBufferTx *currHarq;
+        for (auto& [carrierFrequency, harqTxMap] : harqTxBuffers_) {
             // skip if no grant is configured for this carrier
             if (schedulingGrant_.find(carrierFrequency) == schedulingGrant_.end() || schedulingGrant_[carrierFrequency] == nullptr)
                 continue;
 
-            for (auto& [nodeId, currHarq] : harqTxBuffer) {
-                EV << "\t Looking for retransmission in ACID " << (unsigned int)currentHarq_ << endl;
+            for (auto& [nodeId, harqBuffer] : harqTxMap) {
+                EV << "\t Looking for retx in acid " << (unsigned int)currentHarq_ << endl;
+                currHarq = harqBuffer;
 
-                // check if the current process has units ready for retransmission
-                retx = currHarq->getProcess(currentHarq_)->hasReadyUnits();
+                // check if the current process has unit ready for retx
+                bool ready = currHarq->getProcess(currentHarq_)->hasReadyUnits();
                 CwList cwListRetx = currHarq->getProcess(currentHarq_)->readyUnitsIds();
 
-                EV << "\t [process=" << (unsigned int)currentHarq_ << "] , [reTX=" << ((retx) ? "true" : "false")
+                EV << "\t [process=" << (unsigned int)currentHarq_ << "] , [retx=" << (ready ? "true" : "false")
                    << "] , [n=" << cwListRetx.size() << "]" << endl;
 
+                // check if one 'ready' unit has the same direction as the grant
+                bool checkDir = false;
+                for (Codeword cw : cwListRetx) {
+                    auto info = currHarq->getProcess(currentHarq_)->getPdu(cw)->getTag<UserControlInfo>();
+                    if (info->getDirection() == schedulingGrant_[carrierFrequency]->getDirection()) {
+                        checkDir = true;
+                        break;
+                    }
+                }
+
                 // if a retransmission is needed
-                if (retx) {
+                if (ready && checkDir) {
                     UnitList signal;
                     signal.first = currentHarq_;
                     signal.second = cwListRetx;
                     currHarq->markSelected(signal, schedulingGrant_[carrierFrequency]->getUserTxParams()->getLayers().size());
+                    retx = true;
                 }
             }
         }
-        // if no retransmission is needed, proceed with normal scheduling
+        // if no retx is needed, proceed with normal scheduling
         if (!retx) {
+            emptyScheduleList_ = true;
+            bool harqBlocked = false;
+            std::map<GHz, LteSchedulerUeUl *>::iterator sit;
             for (auto [carrierFrequency, carrierLcgScheduler] : lcgScheduler_) {
-
-                // skip if no grant is configured for this carrier
-                if (schedulingGrant_.find(carrierFrequency) == schedulingGrant_.end() || schedulingGrant_[carrierFrequency] == nullptr)
+                if (isUlGrantBlockedByHarq(carrierFrequency)) {
+                    EV << "LteMacUe::handleSelfMessage - no free H-ARQ process for the grant on carrier [" << carrierFrequency << "], the grant is not used" << endl;
+                    harqBlocked = true;
                     continue;
+                }
 
+                EV << "LteMacUe::handleSelfMessage - running LCG scheduler for carrier [" << carrierFrequency << "]" << endl;
                 LteMacScheduleList *carrierScheduleList = carrierLcgScheduler->schedule();
+                EV << "LteMacUe::handleSelfMessage - scheduled " << carrierScheduleList->size() << " connections on carrier " << carrierFrequency << endl;
                 scheduleList_[carrierFrequency] = carrierScheduleList;
+                if (!carrierScheduleList->empty())
+                    emptyScheduleList_ = false;
             }
 
-            requestedSdus_ = macSduRequest();
-            if (requestedSdus_ == 0) {
-                // no data to send, but if bsrTriggered is set, send a BSR
+            // a standalone BSR also needs an H-ARQ process, and buildStandaloneBsr()
+            // may pick a blocked carrier's grant: with one blocked, it waits
+            if (isBsrPending() && emptyScheduleList_ && !harqBlocked) {
+                // no connection scheduled, but we can use this grant to send a BSR to the eNB
                 macPduMake();
+            }
+            else {
+                requestedSdus_ = macSduRequest(); // returns an integer
             }
         }
 
@@ -733,31 +961,32 @@ void LteMacUe::handleSelfMessage()
 
     //============================ DEBUG ==========================
     if (debugHarq_) {
-        // TODO make this part optional to save computations
-        for (auto& mtit : harqTxBuffers_) {
-            EV << "\n carrier[ " << mtit.first << "] htxbuf.size " << mtit.second.size() << endl;
+        for (const auto& [carrierFreq, harqTxMap] : harqTxBuffers_) {
+            EV << "\n carrier[ " << carrierFreq << "] htxbuf.size " << harqTxMap.size() << endl;
 
-            //TODO const variables
+            EV << "\n htxbuf.size " << harqTxBuffers_.size() << endl;
+
             int cntOuter = 0;
             int cntInner = 0;
-            for (auto [nodeId, currHarq] : mtit.second) {
+            for (auto [nodeId, currHarq] : harqTxMap) {
                 BufferStatus harqStatus = currHarq->getBufferStatus();
-
-                EV << "\t cycleOuter " << cntOuter << " - bufferStatus.size=" << harqStatus.size() << endl;
-                for (const auto& unitStatusVector : harqStatus) {
-                    EV << "\t\t cycleInner " << cntInner << " - jt->size=" << unitStatusVector.size()
-                       << " - statusCw(0/1)=" << unitStatusVector.at(0).second << "/" << unitStatusVector.at(1).second << endl;
+                EV << "\t cicloOuter " << cntOuter << " - bufferStatus.size=" << harqStatus.size() << endl;
+                for (const auto& jt : harqStatus) {
+                    EV << "\t\t cicloInner " << cntInner << " - jt->size=" << jt.size()
+                       << " - statusCw(0/1)=" << jt.at(0).second << "/" << jt.at(1).second << endl;
                 }
             }
         }
     }
     //======================== END DEBUG ==========================
 
+    // purge corrupted PDUs from the RX H-ARQ buffers (D2D purges DL-only; no-op otherwise)
+    purgeRxHarqBuffers();
+
     if (requestedSdus_ == 0) {
         // update current HARQ process ID
         currentHarq_ = (currentHarq_ + 1) % harqProcesses_;
     }
-
     EV << "--- END UE MAIN LOOP ---" << endl;
 }
 
@@ -860,14 +1089,7 @@ void LteMacUe::checkRAC()
         return;
     }
 
-    bool trigger = false;
-
-    for (const auto& it : connDescOut_) {
-        if (!(it.second.buffer->isEmpty())) {
-            trigger = true;
-            break;
-        }
-    }
+    bool trigger = hasBacklog();
 
     if (!trigger)
         EV << NOW << "UE " << nodeId_ << ", RAC aborted, no data in queues " << endl;
@@ -876,6 +1098,7 @@ void LteMacUe::checkRAC()
         auto pkt = new Packet("RacRequest");
 
         auto racReq = makeShared<LteRac>();
+        racReq->setPreambleIndex(intuniform(0, numPreambles_ - 1));
         pkt->insertAtFront(racReq);
 
         GHz carrierFrequency = phy_->getPrimaryChannelModel()->getCarrierFrequency();
@@ -887,7 +1110,8 @@ void LteMacUe::checkRAC()
 
         sendLowerPackets(pkt);
 
-        EV << NOW << " UE  " << nodeId_ << " cell " << cellId_ << " ,RAC request sent to PHY " << endl;
+        EV << NOW << " UE  " << nodeId_ << " cell " << cellId_ << " ,RAC request sent to PHY (preamble="
+           << racReq->getPreambleIndex() << ")" << endl;
 
         // wait at least "raRespWinStart_" TTIs before another RAC request
         raRespTimer_ = raRespWinStart_;
@@ -964,6 +1188,10 @@ bool LteMacUe::getLowestBackloggedFlow(MacCid& cid, unsigned int& priority)
 
 void LteMacUe::doHandover(MacNodeId targetEnb)
 {
+    // a grant is the serving cell's: none outlives leaving the cell
+    for (auto& [carrierFrequency, grant] : schedulingGrant_)
+        grant = nullptr;
+
     cellId_ = targetEnb;
 }
 
@@ -979,6 +1207,10 @@ void LteMacUe::deleteQueues(MacNodeId nodeId)
     // delete incoming connection descriptors
     for (auto it = connDescIn_.begin(); it != connDescIn_.end(); )
         it = connDescIn_.erase(it);
+
+    // delete logical channel configuration (a UE has a single peer, so this is a
+    // wholesale wipe like the connDescIn_ loop above)
+    lcConfig_.clear();
 
     // delete H-ARQ buffers
     for (auto& [key, buffer] : harqTxBuffers_) {

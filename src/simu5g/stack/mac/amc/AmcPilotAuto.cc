@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -18,6 +19,9 @@ using namespace inet;
 const UserTxParams& AmcPilotAuto::computeTxParams(MacNodeId id, const Direction dir, GHz carrierFrequency)
 {
     EV << NOW << " AmcPilot" << getName() << "::computeTxParams for UE " << id << ", direction " << dirToA(dir) << endl;
+
+    if (dir != DL && dir != UL)
+        throw omnetpp::cRuntimeError("AmcPilotAuto::computeTxParams called with unsupported direction %d", (int)dir);
 
     // Check if user transmission parameters have been already allocated
     if (amc_->existTxParams(id, dir, carrierFrequency)) {
@@ -236,7 +240,7 @@ UsableBands *AmcPilotAuto::getUsableBands(MacNodeId id)
         // usable bands for this id not found
         if (getNodeTypeById(id) == UE) {
             // if it is a UE, look for its serving cell
-            MacNodeId cellId = binder_->getNextHop(id);
+            MacNodeId cellId = binder_->getServingNodeOrSelf(id);
             it = usableBandsList_.find(cellId);
             if (it != usableBandsList_.end())
                 found = true;

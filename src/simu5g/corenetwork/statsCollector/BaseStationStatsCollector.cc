@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -40,8 +41,6 @@ void BaseStationStatsCollector::initialize(int stage)
         ecgi_.plmn.mnc = node->par("mnc").stdstringValue();
 
         mac_.reference(this, "macModule", true);
-        pdcp_.reference(this, "pdcpModule", true);
-
         rlc_.reference(this, "rlcUmModule", false);
         if (!rlc_) {
             throw cRuntimeError("%s::initialize - eNodeB statistic collector only works with RLC in UM mode", collectorType_.c_str());
@@ -51,6 +50,8 @@ void BaseStationStatsCollector::initialize(int stage)
         cellInfo_.reference(this, "cellInfoModule", true);
 
         ecgi_.cellId = cellInfo_->getMacCellId(); // at least stage 2
+
+        WATCH(ecgi_);
 
         dl_total_prb_usage_cell.init("dl_total_prb_usage_cell", par("prbUsagePeriods"), par("movingAverage"));
         ul_total_prb_usage_cell.init("ul_total_prb_usage_cell", par("prbUsagePeriods"), par("movingAverage"));

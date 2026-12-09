@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -54,16 +55,13 @@ class LteHarqBufferRx
     bool isMulticast_;
 
     // Statistics
-    // static unsigned int totalCellRcvdBytes_;
-    // unsigned int totalRcvdBytes_ = 0;
+    unsigned int totalRcvdBytes_ = 0;
     Direction dir = UNKNOWN_DIRECTION;
 
-    static simsignal_t macCellPacketSignal_[2];
     static simsignal_t macDelaySignal_[2];
-    static simsignal_t macPacketSignal_[2];
+    static simsignal_t macThroughputSignal_[2];
 
     // reference to the eNB module
-    opp_component_ptr<cModule> nodeB_;
 
   private:
     // LteMacBase* of the UE for which this buffer has been created (whose ID is srcId_).
@@ -97,7 +95,7 @@ class LteHarqBufferRx
      *
      * @return number of purged corrupted PDUs or zero if none
      */
-    unsigned int purgeCorruptedPdus();
+    virtual unsigned int purgeCorruptedPdus();
 
     /*
      * Returns pointer to <acid> process.
@@ -114,19 +112,19 @@ class LteHarqBufferRx
     }
 
     // @return whole buffer status {RXHARQ_PDU_EMPTY, RXHARQ_PDU_EVALUATING, RXHARQ_PDU_CORRECT, RXHARQ_PDU_CORRUPTED }
-    RxBufferStatus getBufferStatus();
+    virtual RxBufferStatus getBufferStatus();
 
     /**
      * Returns a pair with H-ARQ process ID and a list of its empty {RXHARQ_PDU_EMPTY} units to be used for reception of new H-ARQ sub-bursts.
      *
      * @return a list of acid and their units to be used for reception
      */
-    UnitList firstAvailable();
+    virtual UnitList firstAvailable();
 
     /*
      * Returns a pair with the specified H-ARQ process ID and a list of its empty units to be used for reception.
      */
-    UnitList getEmptyUnits(unsigned char acid);
+    virtual UnitList getEmptyUnits(unsigned char acid);
 
     /*
      * returns true if the corresponding flow is a multicast one
@@ -148,7 +146,7 @@ class LteHarqBufferRx
      * @return true if the RxHarqPduStatus of all units of all processes is not RXHARQ_PDU_EMPTY
      */
 
-    bool isHarqBufferActive() const;
+    virtual bool isHarqBufferActive() const;
 
     virtual ~LteHarqBufferRx();
 
@@ -170,19 +168,13 @@ class LteHarqBufferRx
             macUe_->emit(signal, val);
         }
     }
-    virtual void macUe_emit(simsignal_t signal, inet::Packet *pkt)
-    {
-        if (macUe_ != nullptr) {
-            macUe_->emit(signal, pkt);
-        }
-    }
 
     /**
-     * macSource_ is a private member, so derived classes need this member function to
-     * initialize it. macSource_ being a private member forces one to use the macSource_emit
+     * macUe_ is a private member, so derived classes need this member function to
+     * initialize it. macUe_ being a private member forces one to use the macUe_emit
      * function to emit statistics (hence, checking against nullptr)
      */
-    void initMacUe() {
+    virtual void initMacUe() {
         if (macOwner_->getNodeType() == NODEB)
             macUe_ = check_and_cast<LteMacBase *>(binder_->getMacByNodeId(srcId_));
         else

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -25,9 +26,7 @@ simple CellInfo
         @display("i=block/control");
 
         @class("CellInfo");
-        //#
         //# General properties
-        //#
 
         // The minimum X-coordinate of the area constraint, unconstrained by default
         double constraintAreaMinX @unit(m) = default(-1m/0);
@@ -42,14 +41,12 @@ simple CellInfo
         double constraintAreaMaxY @unit(m) = default(1m/0);
 
         // Interval for sending broadcast messages (used for handover or DAS)
-        double broadcastMessageInterval @unit(s) = default(1s);
+        double beaconInterval @unit(s) = default(1s);
 
         // Type of eNodeB (MICRO / MACRO) - valid only for eNodeBs
         bool microCell = default(false);
 
-        //#
         //# Physical layer properties
-        //#
 
         // Number of sub-carriers per RB in DL
         int rbyDl = default(12);

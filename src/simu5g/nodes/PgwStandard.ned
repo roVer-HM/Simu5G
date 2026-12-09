@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -12,10 +13,11 @@ package simu5g.nodes;
 
 import inet.common.MessageDispatcher;
 import inet.linklayer.ppp.PppInterface;
+import inet.node.base.ApplicationLayerNodeBase;
 import inet.transportlayer.udp.Udp;
-import inet.node.base.NetworkLayerNodeBase;
-import simu5g.corenetwork.gtp.GtpUser;
-import simu5g.corenetwork.trafficFlowFilter.TrafficFlowFilter;
+import simu5g.corenetwork.ndResponder.Ipv6NdResponder;
+import simu5g.corenetwork.userPlaneNodeControl.UserPlaneNodeControl;
+import simu5g.corenetwork.userPlaneRelay.UserPlaneRelay;
 
 //
 // Implements a simplified EPC PDN Gateway (P-GW) of a 4G LTE network.
@@ -24,86 +26,80 @@ import simu5g.corenetwork.trafficFlowFilter.TrafficFlowFilter;
 // the core network (e.g., the ~eNodeB that will transmit the packet to the destination User Equipment
 // through the radio access network) using the GPRS Tunneling Protocol (GTP). Conversely, packets
 // received from the core network are detunneled and sent to the Internet (e.g., towards a remote server).
-// To accomplish this, it utilizes a ~GtpUser module that handles GTP (de)tunneling, along with the
-// ~TrafficFlowFilter module, which classifies incoming packets.
+// To accomplish this, it utilizes a ~UserPlaneRelay, whose ~GtpUser handles GTP (de)tunneling and
+// whose ~TrafficFlowFilter classifies incoming packets.
 //
-module PgwStandard extends NetworkLayerNodeBase
+// The interface toward the Internet (dnPpp, on the dnPppg gate) belongs to this user plane:
+// it is not in the node's interface table, so the node's own network layer (the stack of
+// the core network) neither sees nor uses it, and the address configurator gives it no
+// address.
+//
+// The relay reaches the SGi interface and the ~Ipv6NdResponder (ndResponder) through the
+// rd message dispatcher, by service (see ~GtpUser).
+//
+module PgwStandard extends ApplicationLayerNodeBase
 {
     parameters:
-        @display("bgb=1350,750;i=device/mainframe");
-        @figure[applicationLayer](type=rectangle; pos=250,6; size=1000,130; lineColor=#808080; cornerRadius=5; fillColor=#ffff00; fillOpacity=0.1);
-        @figure[applicationLayer.title](type=text; pos=1245,11; anchor=ne; text="application layer");
-        @figure[transportLayer](type=rectangle; pos=250,156; size=1000,130; fillColor=#ff0000; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
-        @figure[transportLayer.title](type=text; pos=1245,161; anchor=ne; text="transport layer");
+        @display("i=device/mainframe;bgb=1700,1125");
+        @figure[userPlane](type=rectangle; pos=1275,5; size=400,437; fillColor=#ff8000; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
+        @figure[userPlane.title](type=text; pos=1670,10; anchor=ne; text="user plane");
+        @figure[sgiInterfaces](type=rectangle; pos=1275,458; size=400,660; fillColor=#00ffff; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
+        @figure[sgiInterfaces.title](type=text; pos=1670,463; anchor=ne; text="SGi interfaces");
         @figure[submodules];
 
         string nodeType = "PGW";
+        bool hasNdResponder = default(false);  // Answer the IPv6 Neighbor Discovery of the UEs' sessions (needed when UEs run IPv6), see ~Ipv6NdResponder
 
         forwarding = default(true);
         multicastForwarding = default(false);
-        // numPppInterfaces = 1;
 
     gates:
-        inout filterGate @labels(PppFrame-conn);
+        inout dnPppg @labels(PppFrame-conn);
 
     submodules:
-        pppIf: PppInterface {
+        dnPpp: PppInterface {
             parameters:
-                @display("p=1150,525");
+                interfaceTableModule = "";  // Not an interface of the node's network layer: the user plane's SGi end
+                displayStringTextFormat = "";
+                @display("p=1375,975");
         }
-        udp: Udp {
+        relay: UserPlaneRelay {
             parameters:
-                @display("p=330,206");
-        }
-        trafficFlowFilter: TrafficFlowFilter {
-            parameters:
-                @display("p=675,80");
+                @display("p=1125,75");
                 ownerType = parent.nodeType;
         }
-        gtp_user: GtpUser {
+        rd: MessageDispatcher {
             parameters:
-                @display("p=525,80");
+                @display("p=1475,450;b=380,5,,,,1");
+                serviceMapping = {"ipv4": "dnPpp", "ipv6": "dnPpp"};  // The data network; the optional modules register their services
+                protocolMapping = {"ipv4": "relay", "ipv6": "relay", "ethernetmac": "relay"};
+                forwardServiceRegistration = false;
+                forwardProtocolRegistration = false;
         }
-        tn: MessageDispatcher {
+        nodeControl: UserPlaneNodeControl {
             parameters:
-                @display("p=750,300;b=1000,5,,,,1");
+                @display("p=125,400;is=s");
+                nodeType = parent.nodeType;
         }
-        at: MessageDispatcher {
+        ndResponder: Ipv6NdResponder if hasNdResponder {
             parameters:
-                @display("p=750,146;b=1000,5,,,,1");
+                @display("p=1550,225");
         }
 
     connections:
 
-        gtp_user.socketOut --> at.in++;
-        gtp_user.socketIn <-- at.out++;
+        relay.socketOut --> at.in++;
+        relay.socketIn <-- at.out++;
 
-        pppIf.upperLayerOut --> trafficFlowFilter.internetFilterGateIn;
-        pppIf.upperLayerIn <-- gtp_user.pppGate;
+        relay.userDataOut --> { @display("m=h,v"); } --> rd.in++;
+        rd.out++ --> { @display("m=v,h"); } --> relay.userDataIn;
 
-        trafficFlowFilter.gtpUserGateOut --> gtp_user.trafficFlowFilterGate;
+        rd.out++ --> dnPpp.upperLayerIn;
+        dnPpp.upperLayerOut --> rd.in++;
 
-        // at dispatcher to transport layer connections
-        at.out++ --> udp.appIn;
-        at.in++ <-- udp.appOut;
+        rd.out++ --> ndResponder.in if hasNdResponder;
+        ndResponder.out --> rd.in++ if hasNdResponder;
 
-        // transport layer to tn dispatcher connections
-        udp.ipOut --> tn.in++;
-        udp.ipIn <-- tn.out++;
-
-        // tn dispatcher to network layer connections
-        tn.out++ --> ipv4.transportIn if hasIpv4;
-        tn.in++ <-- ipv4.transportOut if hasIpv4;
-
-        tn.out++ --> ipv6.transportIn if hasIpv6;
-        tn.in++ <-- ipv6.transportOut if hasIpv6;
-
-        tn.out++ --> generic.transportIn if hasGn;
-        tn.in++ <-- generic.transportOut if hasGn;
-
-        tn.out++ --> nl.in++;
-        tn.in++ <-- nl.out++;
-
-        pppIf.phys <--> filterGate;
+        dnPpp.phys <--> { @display("m=s"); } <--> dnPppg;
 }
 

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -16,7 +17,7 @@ namespace simu5g {
 
 using namespace omnetpp;
 
-LcgScheduler::LcgScheduler(LteMacUe *mac) : lastExecutionTime_(0), mac_(mac)
+LcgScheduler::LcgScheduler(LteMacUe *mac) : mac_(mac)
 {
 }
 
@@ -25,12 +26,13 @@ LcgScheduler& LcgScheduler::operator=(const LcgScheduler& other)
     if (&other == this)
         return *this;
 
-    lastExecutionTime_ = other.lastExecutionTime_;
     mac_ = other.mac_;
     ueScheduler_ = other.ueScheduler_;
     scheduleList_ = other.scheduleList_;
     scheduledBytesList_ = other.scheduledBytesList_;
+    scheduledSoPduSizes_ = other.scheduledSoPduSizes_;
     statusMap_ = other.statusMap_;
+    rrStart_ = other.rrStart_;
 
     return *this;
 }
@@ -46,12 +48,11 @@ ScheduleList& LcgScheduler::schedule(unsigned int availableBytes, Direction gran
     // For each cid, this map will store the amount of sent data (in bytes, useful for macSduRequest).
     scheduledBytesList_.clear();
 
+    // Clean up the NR-SO per-PDU plan (one entry per planned PDU for SO connections).
+    scheduledSoPduSizes_.clear();
+
     // Clean up scheduling support status map
     statusMap_.clear();
-
-    // If true, assure a minimum reserved rate to all connections (LCP first
-    // phase), if false, provide a best effort service (LCP second phase)
-    bool priorityService = true;
 
     bool firstSdu = true;
 
@@ -60,277 +61,193 @@ ScheduleList& LcgScheduler::schedule(unsigned int availableBytes, Direction gran
     if (lcgMap.empty())
         return scheduleList_;
 
-    // for all traffic classes
-    for (unsigned short i = 0; i < UNKNOWN_TRAFFIC_TYPE; ++i) {
-        // Prepare the iterators to cycle the entire scheduling set
-        auto it_pair = lcgMap.equal_range((LteTrafficClass)i);
-        auto it = it_pair.first, et = it_pair.second;
+    // Per-connection service state for the round-robin within one LCG.
+    struct ServedConn {
+        MacCid cid;
+        LteMacBuffer *vQueue;
+        const LogicalChannelConfig *lcConfig;
+        StatusElem *elem;
+        bool rlcHeaderCharged = false; // FI: the connection's one RLC header, charged at its first served SDU
+    };
 
-        EV << NOW << " LcgScheduler::schedule - Node  " << mac_->getMacNodeId() << ", Starting priority service for traffic class " << i << endl;
+    // Serves one unit from the connection: one SDU (FI) or one PDU carve (SO).
+    // Returns false when the connection cannot make progress -- drained, or the
+    // remaining grant does not cover its next unit's headers plus one payload
+    // byte.
+    auto serveOne = [&](ServedConn& c) -> bool {
+        const LogicalChannelConfig& lcConfig = *c.lcConfig;
 
-        // -------------------------------------------------------------------------------------------------- //
-        // FIXME This is a workaround in case a UE has both UL and D2D active connections.
-        //       When an UL grant has been received, check if there is data in the D2D connections' buffer
-        //       and if the bsrTriggered flag is set. If so, do not schedule any UL connection and use the
-        //       grant for sending the BSR related to the D2D connection(s).
-        //       A smarter policy should be implemented
-        if (grantDir == UL && mac_->bsrTriggered()) {
-            // look for an active D2D connection
-            for (it = it_pair.first; it != et; ++it) {
-                // get the Flow descriptor
-                MacCid cid = it->second.first;
-                const FlowDescriptor& connDesc = mac_->getConnDesc(cid);
-                if (connDesc.getDirection() == D2D) {
-                    // get the connection virtual buffer
-                    LteMacBuffer *vQueue = it->second.second;
-                    // get the buffer size
-                    unsigned int queueLength = vQueue->getQueueOccupancy(); // in bytes
-                    if (queueLength != 0)
-                        return scheduleList_;
-                }
+        if (c.vQueue->isEmpty())
+            return false;
+
+        if (lcConfig.soFraming) {
+            // NR-SO: the RLC emits one SDU/segment per PDU (no concatenation),
+            // so the grant is filled by multiplexing several PDUs into it. Record
+            // each PDU's payload size; the MAC issues one SDU request per entry.
+            // Continuation state is shared across this UE's per-carrier schedulers
+            // (they all drain the same RLC TX buffer), so a carrier reserves the
+            // header matching segmentation another carrier already did this TTI.
+            std::map<MacCid, bool>& soFrontIsContinuation = mac_->getSoContinuationMap();
+            int macHdr = (firstSdu ? MAC_HEADER : 0);
+            // RLC header for this PDU: the exact segment-state header the RLC TX
+            // will emit, so the carve and drain match byte-for-byte (sized for the
+            // flow's SN field length). Only the front SDU can be a continuation.
+            // UM: complete=1B (no SN) if the whole remaining SDU fits, else
+            // first/continuation per nrUmHeaderBytes. AM always carries the SN
+            // (nrAmHeaderBytes). TS 38.322 6.2.1.3/6.2.1.4.
+            unsigned int snBits = lcConfig.snFieldLength;
+            unsigned int rlcHdr;
+            if (lcConfig.rlcMode == AM) {
+                rlcHdr = nrAmHeaderBytes(soFrontIsContinuation[c.cid] ? NRUM_CONTINUATION : NRUM_FIRST, snBits);
             }
+            else {
+                int remaining = c.vQueue->front().first;
+                NrUmSegState st = soFrontIsContinuation[c.cid] ? NRUM_CONTINUATION
+                                : (remaining + 1 <= (int)availableBytes - macHdr) ? NRUM_COMPLETE
+                                : NRUM_FIRST;
+                rlcHdr = nrUmHeaderBytes(st, snBits);
+            }
+            int hdr = (int)rlcHdr + macHdr;
+            if ((int)availableBytes <= hdr)
+                return false; // no room for another PDU (header + at least 1 payload byte)
+            int room = (int)availableBytes - hdr;
+            PacketInfo info = c.vQueue->popFront();
+            unsigned int payload;
+            if ((int)info.first <= room) {
+                payload = info.first; // whole (remaining) SDU fits in this PDU
+                soFrontIsContinuation[c.cid] = false; // SDU fully sent
+            }
+            else {
+                payload = (unsigned int)room; // segment; remainder stays queued
+                info.first -= room;
+                c.vQueue->pushFront(info);
+                soFrontIsContinuation[c.cid] = true; // remainder is a continuation
+            }
+            // The MAC request size includes the RLC header (rlcPduMakeNr
+            // subtracts it before segmenting), so add it back here so the
+            // RLC carves exactly this payload.
+            scheduledSoPduSizes_[c.cid].push_back(payload + rlcHdr);
+            availableBytes -= hdr + payload;
+            c.elem->sentData_ += hdr + payload;
+            c.elem->sentSdus_++;
+            firstSdu = false;
+            if (c.vQueue->isEmpty())
+                soFrontIsContinuation[c.cid] = false; // buffer drained; next SDU is fresh
+
+            EV << NOW << " LcgScheduler::schedule - Node " << mac_->getMacNodeId() << ", " << c.cid
+               << ": PDU of " << (hdr + payload) << " bytes, remaining grant: " << availableBytes << " bytes" << endl;
+            return true;
         }
+        else {
+            // LTE FI: the connection's served SDUs concatenate into ONE RLC PDU
+            // (and one MAC SDU) per TTI, so the RLC header is charged once, at
+            // the connection's first served SDU.
+            int macHdr = (firstSdu ? MAC_HEADER : 0);
+            unsigned int rlcHdrSize = (lcConfig.rlcMode == AM) ? RLC_HEADER_AM : RLC_HEADER_UM;
+            int rlcHdr = c.rlcHeaderCharged ? 0 : (int)rlcHdrSize;
+            int overhead = macHdr + rlcHdr;
+            if ((int)availableBytes <= overhead)
+                return false; // no room for a payload byte
+
+            int sduSize = c.vQueue->front().first;
+            unsigned int served;
+            if (sduSize + overhead <= (int)availableBytes) {
+                // the whole SDU fits
+                c.vQueue->popFront();
+                served = sduSize;
+                availableBytes -= sduSize + overhead;
+            }
+            else {
+                // the SDU's head fills the rest of the grant; the tail stays queued
+                int room = (int)availableBytes - overhead;
+                PacketInfo info = c.vQueue->popFront();
+                info.first -= room;
+                c.vQueue->pushFront(info);
+                served = room;
+                availableBytes = 0;
+            }
+            // scheduled bytes carry the RLC header but not the MAC header
+            c.elem->sentData_ += served + rlcHdr;
+            c.elem->sentSdus_ = 1; // one concatenated MAC SDU per connection per TTI
+            c.rlcHeaderCharged = true;
+            firstSdu = false;
+
+            EV << NOW << " LcgScheduler::schedule - Node " << mac_->getMacNodeId() << ", " << c.cid
+               << ": " << served << " bytes of an SDU, remaining grant: " << availableBytes << " bytes" << endl;
+            return true;
+        }
+    };
+
+    // for all LCGs, in increasing-index priority order (strict priority across
+    // groups; the cross-priority protection of the full LCP, the PBR token
+    // bucket, is not modeled)
+    for (unsigned short i = 0; i < NUM_LCGS && availableBytes > 0; ++i) {
+        // -------------------------------------------------------------------------------------------------- //
+        // A D2D-capable UE with both UL and D2D active connections may need to withhold
+        // this UL grant so that it carries the BSR of an active D2D connection instead.
+        // This is handled by the D2D subclass (LcgSchedulerD2D); no-op for non-D2D UEs.
+        if (checkForPendingAdditionalBsr(grantDir, Lcg(i)))
+            return scheduleList_;
         // -------------------------------------------------------------------------------------------------- //
 
-        //! FIXME Allocation of the same resource to flows with the same priority not implemented
-        for (it = it_pair.first; it != et; ++it) {
-            // processing all connections of the same traffic class
-
-            // get the connection virtual buffer
+        // collect the group's serviceable connections, in registration order
+        std::vector<ServedConn> conns;
+        auto it_pair = lcgMap.equal_range(Lcg(i));
+        for (auto it = it_pair.first; it != it_pair.second; ++it) {
+            MacCid cid = it->second.first;
             LteMacBuffer *vQueue = it->second.second;
 
-            // get the buffer size
-            unsigned int queueLength = vQueue->getQueueOccupancy(); // in bytes
-
-            // connection id of the processed connection
-            MacCid cid = it->second.first;
-
-            // get the Flow descriptor
-            const FlowDescriptor& connDesc = mac_->getConnDesc(cid);
-            // TODO get the QoS parameters
-
             // connection must have the same direction as the grant
-            if (connDesc.getDirection() != grantDir)
+            if (mac_->getConnDesc(cid).getDirection() != grantDir)
+                continue;
+            if (vQueue->getQueueOccupancy() == 0)
                 continue;
 
-            unsigned int toServe = queueLength;
-            // Check whether the virtual buffer is empty
-            if (queueLength == 0) {
-                EV << "LcgScheduler::schedule scheduled connection is no longer active " << endl;
-                continue; // go to next connection
+            StatusElem *elem = &statusMap_[cid];
+            elem->occupancy_ = vQueue->getQueueLength();
+            elem->sentData_ = 0;
+            elem->sentSdus_ = 0;
+            conns.push_back(ServedConn{ cid, vQueue, &mac_->getLogicalChannelConfig(cid), elem });
+        }
+        if (conns.empty())
+            continue;
+
+        // Rotate the starting position across schedule() calls: the first-served
+        // connection gets the odd SDU of an uneven split, so a fixed start would
+        // hand the same connection that granularity bias every TTI.
+        if (conns.size() > 1) {
+            size_t& start = rrStart_[i];
+            std::rotate(conns.begin(), conns.begin() + (start % conns.size()), conns.end());
+            ++start;
+        }
+
+        EV << NOW << " LcgScheduler::schedule - Node " << mac_->getMacNodeId() << ", serving LCG " << i
+           << " (" << conns.size() << " backlogged connections), remaining grant: " << availableBytes << " bytes" << endl;
+
+        // Serve the group round-robin, one SDU (FI) or one PDU carve (SO) per
+        // turn: connections of the same LCG have equal priority, and equal
+        // priority means equal service (TS 36.321/38.321 sec 5.4.3.1), so a
+        // connection's share must not depend on where bearer-establishment
+        // order happened to place it in the registration map.
+        bool progress = true;
+        while (progress && availableBytes > 0) {
+            progress = false;
+            for (auto& c : conns) {
+                if (availableBytes == 0)
+                    break;
+                if (serveOne(c))
+                    progress = true;
             }
-            else {
-                // we need to consider also the size of RLC and MAC headers
-                if (connDesc.getRlcType() == UM)
-                    toServe += RLC_HEADER_UM;
-                else if (connDesc.getRlcType() == AM)
-                    toServe += RLC_HEADER_AM;
+        }
 
-                if (firstSdu)
-                    toServe += MAC_HEADER;
+        // record the group's schedule
+        for (auto& c : conns) {
+            if (c.elem->sentSdus_ > 0) {
+                scheduleList_[c.cid] = c.elem->sentSdus_;
+                scheduledBytesList_[c.cid] = c.elem->sentData_;
             }
-
-            // get a pointer to the appropriate status element: we need a tracing element
-            // in order to store information about connections and data transmitted. These
-            // information may be consulted at the end of the LCP algorithm
-            StatusElem *elem;
-
-            if (statusMap_.find(cid) == statusMap_.end()) {
-                // the element does not exist, initialize it
-                elem = &statusMap_[cid];
-                elem->occupancy_ = vQueue->getQueueLength();
-                elem->sentData_ = 0;
-                elem->sentSdus_ = 0;
-                // TODO set bucket from QoS parameters
-                elem->bucket_ = 1000;
-            }
-            else {
-                elem = &statusMap_[cid];
-            }
-
-            EV << NOW << " LcgScheduler::schedule Node " << mac_->getMacNodeId() << " , Parameters:" << endl;
-            EV << "\t Logical Channel ID: " << cid.getLcid() << endl;
-            EV << "\t CID: " << cid << endl;
-            if (priorityService) {
-                // Update bucket value for this connection
-
-                // get the actual bucket value and the configured max size
-                double bucket = elem->bucket_; // TODO parameters -> bucket ;
-                double maximumBucketSize = 10000.0; // TODO  parameters -> maxBurst;
-
-                EV << NOW << " LcgScheduler::schedule Bucket size: " << bucket << " bytes (max size " << maximumBucketSize << " bytes) - BEFORE SERVICE " << endl;
-
-                // if the connection started before the last scheduling event, use the
-                // global time interval
-                if (lastExecutionTime_ > 0) { // TODO desc->parameters_.startTime_) {
-                    // PBR*(n*TTI) where n is the number of TTI from last update
-                    bucket += /* TODO desc->parameters_.minReservedRate_*/ 100.0 * TTI;
-                }
-                // otherwise, set the bucket value accordingly to the start time
-                else {
-                    simtime_t localTimeInterval = NOW - 0 /* TODO desc->parameters_.startTime_ */;
-                    if (localTimeInterval < 0)
-                        localTimeInterval = 0;
-
-                    bucket = /* TODO desc->parameters_.minReservedRate_*/ 100.0 * localTimeInterval.dbl();
-                }
-
-                // do not overflow the maximum bucket size
-                if (bucket > maximumBucketSize)
-                    bucket = maximumBucketSize;
-
-                // update connection's bucket
-// TODO                desc->parameters_.bucket_ = bucket;
-
-                // update the tracing element accordingly
-                elem->bucket_ = 100.0; // TODO desc->parameters_.bucket_;
-                EV << NOW << " LcgScheduler::schedule Bucket size: " << bucket << " bytes (max size " << maximumBucketSize << " bytes) - AFTER SERVICE " << endl;
-            }
-
-            EV << NOW << " LcgScheduler::schedule - Node " << mac_->getMacNodeId() << ", remaining grant: " << availableBytes << " bytes " << endl;
-            EV << NOW << " LcgScheduler::schedule - Node " << mac_->getMacNodeId() << " buffer Size: " << toServe << " bytes " << endl;
-
-            int minBytes = firstSdu ? MAC_HEADER + RLC_HEADER_UM : RLC_HEADER_UM;
-
-            // If priority service: (availableBytes>0) && (desc->buffer_.occupancy() > 0) && (desc->parameters_.bucket_ > 0)
-            // If best effort service: (availableBytes>0) && (desc->buffer_.occupancy() > 0)
-            if ((availableBytes > minBytes) && (toServe > 0)
-                && (!priorityService || true /*TODO (desc->parameters_.bucket_ > 0)*/))
-            {
-                // Check if it is possible to serve the sdu, depending on the constraint
-                // of the type of service
-                // Priority service:
-                //    ( sdu->size() <= availableBytes) && ( sdu->size() <= desc->parameters_.bucket_)
-                // Best Effort service:
-                //    ( sdu->size() <= availableBytes) && (!priorityService_)
-
-                if ((toServe <= availableBytes) /*&& ( !priorityService || ( sduSize <= 0) ) // TODO desc->parameters_.bucket_*/) {
-                    // remove SDU from virtual buffer
-                    vQueue->popFront();
-
-                    if (priorityService) {
-                    }
-
-                    // check if there is space for a SDU
-                    int alloc = toServe;
-                    if (firstSdu) {
-                        alloc -= MAC_HEADER;
-                        firstSdu = false;
-                    }
-
-                    // update the tracing element
-                    elem->occupancy_ = vQueue->getQueueOccupancy();
-                    elem->sentData_ += alloc;
-
-                    if (connDesc.getRlcType() == UM)
-                        alloc -= RLC_HEADER_UM;
-                    else if (connDesc.getRlcType() == AM)
-                        alloc -= RLC_HEADER_AM;
-
-                    if (alloc > 0)
-                        elem->sentSdus_++;
-
-                    availableBytes -= toServe;
-
-                    while (!vQueue->isEmpty()) {
-                        // remove SDUs from virtual buffer
-                        vQueue->popFront();
-                    }
-
-                    toServe = 0;
-
-                    EV << NOW << " LcgScheduler::schedule - Node " << mac_->getMacNodeId() << ",  SDU of size " << elem->sentData_ << " selected for transmission" << endl;
-                    EV << NOW << " LcgScheduler::schedule - Node " << mac_->getMacNodeId() << ", remaining grant: " << availableBytes << " bytes" << endl;
-                    EV << NOW << " LcgScheduler::schedule - Node " << mac_->getMacNodeId() << " buffer Size: " << toServe << " bytes" << endl;
-                }
-                else {
-
-                    if (priorityService) {
-                    }
-
-                    int alloc = availableBytes;
-                    if (firstSdu) {
-                        alloc -= MAC_HEADER;
-                        firstSdu = false;
-                    }
-
-                    // update the tracing element
-                    elem->occupancy_ = vQueue->getQueueOccupancy();
-                    elem->sentData_ += alloc;
-
-                    if (connDesc.getRlcType() == UM)
-                        alloc -= RLC_HEADER_UM;
-                    else if (connDesc.getRlcType() == AM)
-                        alloc -= RLC_HEADER_AM;
-
-                    // check if there is space for a SDU
-                    if (alloc > 0)
-                        elem->sentSdus_++;
-
-                    // update buffer
-                    while (alloc > 0) {
-                        // update pkt info
-                        PacketInfo newPktInfo = vQueue->popFront();
-                        if (newPktInfo.first > alloc) {
-                            newPktInfo.first = newPktInfo.first - alloc;
-                            vQueue->pushFront(newPktInfo);
-                            alloc = 0;
-                        }
-                        else {
-                            alloc -= newPktInfo.first;
-                        }
-                    }
-
-                    toServe -= availableBytes;
-                    availableBytes = 0;
-
-                    EV << NOW << " LcgScheduler::schedule - Node " << mac_->getMacNodeId() << ",  SDU of size " << elem->sentData_ << " selected for transmission" << endl;
-                    EV << NOW << " LcgScheduler::schedule - Node " << mac_->getMacNodeId() << ", remaining grant: " << availableBytes << " bytes" << endl;
-                    EV << NOW << " LcgScheduler::schedule - Node " << mac_->getMacNodeId() << " buffer Size: " << toServe << " bytes" << endl;
-                }
-            }
-
-            // check if flow is still backlogged
-            if (availableBytes > minBytes) {
-                // TODO the priority is higher when the associated integer is lower ( e.g. priority 2 is
-                // greater than 4 )
-            }
-            if (elem->sentSdus_ > 0) {
-                // update the last schedule time
-                lastExecutionTime_ = NOW;
-
-                // signal service for current connection
-                unsigned int *servicedSdu = nullptr;
-
-                if (scheduleList_.find(cid) == scheduleList_.end()) {
-                    // the element does not exist, initialize it
-                    servicedSdu = &scheduleList_[cid];
-                    *servicedSdu = elem->sentSdus_;
-                }
-                else {
-                    // connection already scheduled during this TTI
-                    servicedSdu = &scheduleList_.at(cid);
-                }
-
-                // update scheduled bytes
-                if (scheduledBytesList_.find(cid) == scheduledBytesList_.end()) {
-                    scheduledBytesList_[cid] = elem->sentData_;
-                }
-                else {
-                    scheduledBytesList_[cid] += elem->sentData_;
-                }
-            }
-            // If the end of the connections map is reached and we were on priority and on last traffic class
-            if (priorityService && (it == et) && ((i + 1) == (unsigned short)UNKNOWN_TRAFFIC_TYPE)) {
-                // the first phase of the LCP algorithm has completed ...
-                // ... switch to best effort allocation!
-                priorityService = false;
-                //  reset traffic class
-                i = 0;
-                EV << "LcgScheduler::schedule - Node" << mac_->getMacNodeId() << ", Starting best effort service" << endl;
-            }
-        } // END of connections cycle
-    } // END of Traffic Classes cycle
+        }
+    } // END of LCG cycle
 
     return scheduleList_;
 }
@@ -338,6 +255,12 @@ ScheduleList& LcgScheduler::schedule(unsigned int availableBytes, Direction gran
 ScheduleList& LcgScheduler::getScheduledBytesList()
 {
     return scheduledBytesList_;
+}
+
+const std::vector<unsigned int> *LcgScheduler::getScheduledSoPduSizes(MacCid cid) const
+{
+    auto it = scheduledSoPduSizes_.find(cid);
+    return it != scheduledSoPduSizes_.end() ? &it->second : nullptr;
 }
 
 } //namespace simu5g

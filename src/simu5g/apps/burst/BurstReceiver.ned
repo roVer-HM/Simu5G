@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -21,7 +22,7 @@ import inet.applications.contract.IApp;
 simple BurstReceiver like IApp
 {
     parameters:
-        int localPort = default(3000);   // the local UDP port to bind to
+        int localPort = default(3000);   // The local UDP port to bind to
 
         @signal[burstRcvdPkt];
         @statistic[burstRcvdPkt](title="Received packet ID"; unit=""; source="burstRcvdPkt"; record=vector);

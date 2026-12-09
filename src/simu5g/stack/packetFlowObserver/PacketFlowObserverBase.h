@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -41,14 +42,14 @@ struct StatusDescriptor;
  * - inserted into one TB
  * - MAC PDU (aka TB)
  *
- * Each PDCP has its own sequence number, managed by the corresponding LCID
+ * Each PDCP has its own sequence number, managed by the corresponding DRB ID
  *
  * The main functions of this module are:
  *  - detect PDCP SDUs discarded (no part transmitted)
  *  - calculate the delay time of a packet, from PDCP SDU to last HARQ ACK of the
  *    corresponding seq number.
  */
-class PacketFlowObserverBase : public cSimpleModule
+class PacketFlowObserverBase : public cSimpleModule, public cListener
 {
   protected:
 
@@ -72,25 +73,25 @@ class PacketFlowObserverBase : public cSimpleModule
 
     std::string pfmType;
 
-    int headerCompressedSize_;
-
   protected:
     int numInitStages() const override { return inet::NUM_INIT_STAGES; }
     void initialize(int stage) override;
 
-    // Return true if a data structure for this LCID is present
-    virtual bool hasLcid(LogicalCid lcid) = 0;
+    // Return true if a data structure for this bearer is present.
+    // Bearers are keyed by (peer node, DRB ID): DRB IDs are only unique per
+    // peer pair, so a bare DRB ID does not identify a bearer at a node.
+    virtual bool hasDrbId(DrbKey drbKey) = 0;
 
-    // Initialize a new data structure for this LCID. Abstract since in eNodeB case,
+    // Initialize a new data structure for this bearer. Abstract since in eNodeB case,
     // it initializes different structures with respect to the UE
-    virtual void initLcid(LogicalCid lcid, MacNodeId nodeId) = 0;
+    virtual void initDrbId(DrbKey drbKey, MacNodeId nodeId) = 0;
 
-    // Reset the data structure for this LCID. Abstract since in eNodeB case,
+    // Reset the data structure for this bearer. Abstract since in eNodeB case,
     // it clears different structures with respect to the UE
-    virtual void clearLcid(LogicalCid lcid) = 0;
+    virtual void clearDrbId(DrbKey drbKey) = 0;
 
     // Reset data structures for all connections
-    virtual void clearAllLcid() = 0;
+    virtual void clearAllDrbIds() = 0;
 
   public:
     /**
@@ -111,21 +112,14 @@ class PacketFlowObserverBase : public cSimpleModule
      * It records the mapping between the RLC PDU and its contained PDCP SDUs in the tracking
      * data structures, along with burst status information for throughput measurement.
      */
-    virtual void insertRlcPdu(LogicalCid lcid, const inet::Ptr<LteRlcUmDataPdu> rlcPdu, RlcBurstStatus status) = 0;
-
-    /**
-     * This method is called when a MAC PDU is inserted into the HARQ buffer for transmission.
-     * It records the mapping between the MAC PDU and its contained RLC PDUs in the tracking
-     * data structures for downlink packet flow management.
-     */
-    virtual void insertMacPdu(const inet::Ptr<const LteMacPdu> macPdu) = 0;
+    virtual void insertRlcPdu(DrbKey drbKey, const LteRlcUmDataPdu *rlcPdu, RlcBurstStatus status) = 0;
 
     /**
      * This method is called when a downlink MAC PDU is successfully acknowledged by the UE.
      * It processes the acknowledgment to determine if complete PDCP SDUs have been delivered,
      * calculates packet delays, and updates statistics for downlink transmission.
      */
-    virtual void macPduArrived(const inet::Ptr<const LteMacPdu> macPdu) = 0;
+    virtual void macPduArrived(MacNodeId peerId, const LteMacPdu *macPdu) = 0;
 
     /**
      * This method is called when an uplink MAC PDU is received from a UE at the eNodeB.
@@ -139,14 +133,14 @@ class PacketFlowObserverBase : public cSimpleModule
      * reached. The PDCP, RLC sequence numbers referred to the MAC PDU are cleared from the
      * data structures.
      */
-    virtual void discardMacPdu(const inet::Ptr<const LteMacPdu> macPdu) = 0;
+    virtual void discardMacPdu(MacNodeId peerId, const LteMacPdu *macPdu) = 0;
 
     /**
      * This method is used to keep track of all discarded RLC PDUs. If all RLC PDUs
      * that compose a PDCP SDU have been discarded, the discarded counters are updated.
      * The fromMac parameter is used when this method is called by discardMacPdu.
      */
-    virtual void discardRlcPdu(LogicalCid lcid, unsigned int rlcSno, bool fromMac = false) = 0;
+    virtual void discardRlcPdu(DrbKey drbKey, unsigned int rlcSno, bool fromMac = false) = 0;
 
     /**
      * This method is called when an uplink grant is sent to a UE.
@@ -156,6 +150,9 @@ class PacketFlowObserverBase : public cSimpleModule
     virtual void grantSent(MacNodeId nodeId, unsigned int grantId) {}
 
     virtual void resetDiscardCounter();
+
+    // cListener interface for receiving signals from protocol layers
+    void receiveSignal(cComponent *source, simsignal_t signalID, cObject *obj, cObject *details) override;
 };
 
 } //namespace

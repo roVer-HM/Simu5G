@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -18,14 +19,12 @@
 
 namespace simu5g {
 
-// unsigned int LteHarqBufferRx::totalCellRcvdBytes_ = 0;
 
 using namespace omnetpp;
 using namespace inet;
 
-simsignal_t LteHarqBufferRx::macCellPacketSignal_[2] = { cComponent::registerSignal("macCellPacketDl"), cComponent::registerSignal("macCellPacketUl") };
 simsignal_t LteHarqBufferRx::macDelaySignal_[2] = { cComponent::registerSignal("macDelayDl"), cComponent::registerSignal("macDelayUl") };
-simsignal_t LteHarqBufferRx::macPacketSignal_[2] = { cComponent::registerSignal("macPacketDl"), cComponent::registerSignal("macPacketUl") };
+simsignal_t LteHarqBufferRx::macThroughputSignal_[2] = { cComponent::registerSignal("macThroughputDl"), cComponent::registerSignal("macThroughputUl") };
 
 LteHarqBufferRx::LteHarqBufferRx(unsigned int num, LteMacBase *owner, Binder *binder, MacNodeId srcId)
     : binder_(binder), macOwner_(owner), numHarqProcesses_(num), srcId_(srcId), processes_(num, nullptr), isMulticast_(false)
@@ -36,15 +35,8 @@ LteHarqBufferRx::LteHarqBufferRx(unsigned int num, LteMacBase *owner, Binder *bi
         processes_[i] = new LteHarqProcessRx(i, macOwner_, binder);
     }
 
-    // Signals initialization: these are used to gather statistics
-    if (macOwner_->getNodeType() == NODEB) {
-        nodeB_ = macOwner_;
-        dir = UL;
-    }
-    else { // this is a UE
-        nodeB_ = binder->getMacByNodeId(macUe_->getMacCellId());
-        dir = DL;
-    }
+    // direction the received data travels in, used to pick the DL/UL statistics
+    dir = (macOwner_->getNodeType() == NODEB) ? UL : DL;
 }
 
 LteHarqBufferRx::LteHarqBufferRx(Binder *binder, LteMacBase *owner, unsigned int num, MacNodeId srcId)
@@ -66,7 +58,6 @@ void LteHarqBufferRx::insertPdu(Codeword cw, inet::Packet *pkt)
         return;
     }
     unsigned char acid = uInfo->getAcid();
-    // TODO add codeword to insertPdu
     processes_[acid]->insertPdu(cw, pkt);
     // debug output
     EV << "H-ARQ RX: new PDU (id " << pdu->getId()
@@ -128,12 +119,18 @@ std::list<Packet *> LteHarqBufferRx::extractCorrectPdus()
                 auto temp = pktTemp->peekAtFront<LteMacPdu>();
                 auto uInfo = pktTemp->getTag<UserControlInfo>();
 
+                unsigned int size = pktTemp->getByteLength();
+
                 // emit delay statistic
                 macUe_emit(macDelaySignal_[dir], (NOW - pktTemp->getCreationTime()).dbl());
 
-                // emit packet statistics
-                nodeB_->emit(macCellPacketSignal_[dir], pktTemp);
-                macUe_emit(macPacketSignal_[dir], pktTemp);
+                // Calculate Throughput by sending the number of bits for this packet
+                totalRcvdBytes_ += size;
+                double den = (NOW - getSimulation()->getWarmupPeriod()).dbl();
+
+                // emit throughput statistics
+                if (den > 0)
+                    macUe_emit(macThroughputSignal_[dir], (double)totalRcvdBytes_ / den);
 
                 macOwner_->dropObj(pktTemp);
                 ret.push_back(pktTemp);

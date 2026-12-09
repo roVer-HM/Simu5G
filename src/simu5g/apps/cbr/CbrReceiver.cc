@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -33,7 +34,12 @@ void CbrReceiver::initialize(int stage)
         if (port != -1) {
             socket.setOutputGate(gate("socketOut"));
             socket.bind(port);
+            socket.setCallback(this);
         }
+
+        WATCH(numReceived_);
+        WATCH(totFrames_);
+        WATCH(recvBytes_);
     }
 }
 
@@ -41,8 +47,12 @@ void CbrReceiver::handleMessage(cMessage *msg)
 {
     ASSERT(!msg->isSelfMessage());
 
-    Packet *pPacket = check_and_cast<Packet *>(msg);
-    auto cbrHeader = pPacket->popAtFront<CbrPacket>();
+    socket.processMessage(msg);
+}
+
+void CbrReceiver::socketDataArrived(UdpSocket *socket, Packet *packet)
+{
+    auto cbrHeader = packet->popAtFront<CbrPacket>();
 
     numReceived_++;
     totFrames_ = cbrHeader->getNumFrames(); // XXX this value can be written just once
@@ -61,7 +71,17 @@ void CbrReceiver::handleMessage(cMessage *msg)
 
     emit(cbrRcvdPktSignal_, (long)cbrHeader->getFrameId());
 
-    delete msg;
+    delete packet;
+}
+
+void CbrReceiver::socketErrorArrived(UdpSocket *socket, Indication *indication)
+{
+    EV_WARN << "Ignoring UDP error report " << indication->getName() << endl;
+    delete indication;
+}
+
+void CbrReceiver::socketClosed(UdpSocket *socket)
+{
 }
 
 void CbrReceiver::finish()

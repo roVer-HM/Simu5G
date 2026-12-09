@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -23,10 +24,9 @@ moduleinterface ICellularNic extends IWirelessInterface
     parameters:
         @display("i=block/ifcard");
         string nodeType;
-        //bool d2dCapable;            // inherit the value from the parent module
         @networkInterface;
     gates:
-        inout x2[] @loose;     // optional x2 manager
-        input nrRadioIn @loose;        // for NR support
+        inout x2[] @loose;     // Optional X2 manager
+        input nrRadioIn @loose;        // For NR support
 }
 

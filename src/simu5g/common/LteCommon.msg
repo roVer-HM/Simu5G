@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -9,110 +10,14 @@
 // and cannot be removed from it.
 //
 
-import inet.common.geometry.Geometry;
-
 import simu5g.common.LteCommonEnum;
 
-namespace simu5g;
-
 cplusplus {{
-
-using namespace omnetpp;
-
-/// MAC node ID
-enum class MacNodeId : unsigned short {};  // emulate "strong typedef" with enum class
-
-// Facilitates finding places where the numeric value of MacNodeId is used
-inline unsigned short num(MacNodeId id) { return static_cast<unsigned short>(id); }
-
-inline std::ostream& operator<<(std::ostream& os, MacNodeId id) { os << static_cast<unsigned short>(id); return os; }
-
-
-// parsimPack() needed fpr the "d" fingerprint ingredient
-inline void doParsimPacking(omnetpp::cCommBuffer *buffer, MacNodeId d) {buffer->pack(num(d));}
-inline void doParsimUnpacking(omnetpp::cCommBuffer *buffer, MacNodeId& d) {unsigned short tmp; buffer->unpack(tmp); d = MacNodeId(tmp);}
-
-/// Node Id bounds  --TODO the MAX bounds are completely messed up
-constexpr MacNodeId NODEID_NONE  = MacNodeId(0);
-constexpr unsigned short ENB_MIN_ID   = 1;
-constexpr unsigned short ENB_MAX_ID   = 1023;
-constexpr unsigned short BGUE_ID      = 1024;
-constexpr unsigned short UE_MIN_ID    = 1025;
-constexpr unsigned short NR_UE_MIN_ID = 2049;
-constexpr unsigned short BGUE_MIN_ID  = 4097;
-constexpr unsigned short UE_MAX_ID    = 32767;
-constexpr unsigned short MULTICAST_DEST_MIN_ID = 32768;
-
-
-/// Cell node ID. It is numerically equal to eNodeB MAC node ID.
-typedef MacNodeId MacCellId;
-
-/// X2 node ID. It is equal to the eNodeB MAC Cell ID
-typedef MacNodeId X2NodeId;
-
-/// Logical Connection Identifier
-typedef unsigned short LogicalCid;
-
-/// Connection Identifier: <MacNodeId,LogicalCid>
-// MacCid is now a class with separate fields instead of a packed integer
-
-/// Rank Indicator
-typedef unsigned short Rank;
-
-/// Channel Quality Indicator
-typedef unsigned short Cqi;
-
-
-/// Transport Block Size
-typedef unsigned short Tbs;
-
-/// Logical band
-typedef unsigned short Band;
-
-/**
- *  Block allocation Map: # of Rbs per Band, per Remote.
- */
-typedef std::map<Remote, std::map<Band, unsigned int>> RbMap;
-
-/**
- * MAC Connection Identifier class that contains separate fields for
- * MacNodeId and LogicalCid instead of packing them into a single integer.
- * Can be used as std::map key and provides string representation.
- */
-class MacCid
-{
-private:
-    MacNodeId nodeId_;
-    LogicalCid lcid_;
-
-public:
-    // Default constructor
-    MacCid() : nodeId_(static_cast<MacNodeId>(0)), lcid_(0) {}
-
-    // Constructor
-    MacCid(MacNodeId nodeId, LogicalCid lcid) : nodeId_(nodeId), lcid_(lcid) {}
-
-    // Getters
-    MacNodeId getNodeId() const { return nodeId_; }
-    LogicalCid getLcid() const { return lcid_; }
-    unsigned int asPackedInt() const { return (num(nodeId_) << 16) | lcid_; }
-
-    // Check if this is an empty/invalid MacCid (default constructed)
-    bool isEmpty() const { return num(nodeId_) == 0 && lcid_ == 0; }
-
-    // String representation
-    std::string str() const { return "MacCid(nodeId=" + std::to_string(num(nodeId_)) + ", lcid=" + std::to_string(lcid_) + ")"; }
-
-    // Comparison operators for std::map compatibility
-    bool operator<(const MacCid& other) const { return asPackedInt() < other.asPackedInt(); }
-    bool operator==(const MacCid& other) const  { return nodeId_ == other.nodeId_ && lcid_ == other.lcid_; }
-    bool operator!=(const MacCid& other) const { return nodeId_ != other.nodeId_ || lcid_ != other.lcid_; }
-
-    // Stream output operator
-    friend std::ostream& operator<<(std::ostream& os, const MacCid& cid) { return os << cid.str(); }
-};
-
+#include <inet/common/geometry/Geometry_m.h>
+#include "simu5g/common/LteTypes.h"
 }}
+
+namespace simu5g;
 
 class MacCellId {
     @existingClass; // typedef MacNodeId MacCellId;
@@ -150,22 +55,95 @@ class X2NodeId {
     @fromValue(omnetpp::checked_int_cast<int64_t>($.intValue()));
 };
 
-/// Logical Connection Identifier
+/// Logical Connection Identifier (used in MAC layer)
 class LogicalCid {
-    @existingClass; // typedef unsigned short LogicalCid;
+    @existingClass; // enum class LogicalCid : unsigned short;
     @descriptor(false);
     @primitive;
     @castFunction(false);
-    @fromString(string2int64($));
-    @toString(int642string($));
-    @defaultValue(0);
-    @toValue((omnetpp::intval_t)($));
-    @fromValue(omnetpp::checked_int_cast<LogicalCid>($.intValue()));
+    @fromString(LogicalCid(string2int64($)));
+    @toString(int642string(num($)));
+    @defaultValue(LCID_NONE);
+    @toValue((omnetpp::intval_t)(num($)));
+    @fromValue(LogicalCid($.intValue()));
+};
+
+/// Data Radio Bearer Identifier (used in PDCP/RLC layers, maps 1:1 to LogicalCid)
+class DrbId {
+    @existingClass; // enum class DrbId : unsigned short;
+    @descriptor(false);
+    @primitive;
+    @castFunction(false);
+    @fromString(DrbId(string2int64($)));
+    @toString(int642string(num($)));
+    @defaultValue(DRBID_NONE);
+    @toValue((omnetpp::intval_t)(num($)));
+    @fromValue(DrbId($.intValue()));
+};
+
+/// QoS Flow Identifier (6-bit, 0-63 per 3GPP TS 24.501)
+class Qfi {
+    @existingClass; // enum class Qfi : uint8_t;
+    @descriptor(false);
+    @primitive;
+    @castFunction(false);
+    @fromString(Qfi(string2int64($)));
+    @toString(int642string(num($)));
+    @defaultValue(QFI_NONE);
+    @toValue((omnetpp::intval_t)(num($)));
+    @fromValue(Qfi($.intValue()));
+};
+
+/// GTP-U Tunnel Endpoint Identifier (TS 29.281)
+class Teid {
+    @existingClass; // enum class Teid : uint32_t;
+    @descriptor(false);
+    @primitive;
+    @castFunction(false);
+    @fromString(Teid(string2int64($)));
+    @toString(int642string(num($)));
+    @defaultValue(TEID_NONE);
+    @toValue((omnetpp::intval_t)(num($)));
+    @fromValue(Teid($.intValue()));
+};
+
+/// A UE's session id: the PDU Session ID of a 5G core (TS 24.007: 1..15, 0 = none
+/// assigned), used for the PDN connection of an EPC as well
+class SessionId {
+    @existingClass; // enum class SessionId : uint8_t;
+    @descriptor(false);
+    @primitive;
+    @castFunction(false);
+    @fromString(SessionId(string2int64($)));
+    @toString(int642string(num($)));
+    @defaultValue(SessionId(0));
+    @toValue((omnetpp::intval_t)(num($)));
+    @fromValue(SessionId($.intValue()));
+};
+
+/// Logical Channel Group id (LTE: 4 groups, NR: up to 8; TS 36.321 / TS 38.321)
+class Lcg {
+    @existingClass; // enum class Lcg : uint8_t;
+    @descriptor(false);
+    @primitive;
+    @castFunction(false);
+    @fromString(Lcg(string2int64($)));
+    @toString(int642string(num($)));
+    @defaultValue(Lcg(0));
+    @toValue((omnetpp::intval_t)(num($)));
+    @fromValue(Lcg($.intValue()));
 };
 
 /// Connection Identifier: <MacNodeId,LogicalCid>
 class MacCid {
     @existingClass; // class MacCid with separate nodeId and lcid fields
+    @descriptor(false);
+    @opaque;
+};
+
+/// Node + DRB ID Identifier: <MacNodeId, DrbId> for PDCP/RLC layers
+class DrbKey {
+    @existingClass; // class DrbKey with separate nodeId and drbId fields
     @descriptor(false);
     @opaque;
 };
@@ -229,30 +207,7 @@ class RbMap
     @opaque;
 };
 
-struct RemoteUnitPhyData
-{
-    int txPower;
-    inet::Coord m;
-}
-
-struct FeedbackRequest
-{
-    bool request;
-    FeedbackType type;
-    TxMode txMode;
-    bool dasAware;
-    RbAllocationType rbAllocationType;
-};
-
-// no GHz in inet -- define it
-cplusplus{{
-#include <inet/common/Units.h>
-}}
-
+// GHz type for MSG compiler (actual definition is in inet/common/Units.h, included via LteTypes.h)
 namespace inet;
-
-cplusplus{{
-using namespace units::values;
-}}
 
 class GHz  { @existingClass; @primitive; @fromString(inet::GHz(string2double($)));   @toString(inet::unit2string($)); @defaultValue(inet::GHz(NaN));   @toValue(cValue($.get(),"GHz"));  @fromValue(inet::GHz($.doubleValueInUnit("GHz"))); }

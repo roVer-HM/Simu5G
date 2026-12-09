@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -42,23 +43,40 @@ enum RbAllocationType
     TYPE2_LOCALIZED = 1;
 };
 
-/// Lte Traffic Classes. They are used as LCG IDs as sent in BSRs. LTE has 4 LCGs,
-/// NR supports up to 8. This enum only defines 4, but this can be extended.
-enum LteTrafficClass
-{
-    CONVERSATIONAL = 0; STREAMING =1;  INTERACTIVE = 2; BACKGROUND = 3; UNKNOWN_TRAFFIC_TYPE = 4;
-};
-
 /// Scheduler grant type
 enum GrantType
 {
     FITALL = 0; FIXED_ = 1; URGENT = 2; UNKNOWN_GRANT_TYPE = 3; // Note: FIXED would clash with <windows.h>
 };
 
-/// Lte RLC Types
-enum LteRlcType
+/// RLC modes (TS 36.322 / TS 38.322)
+enum RlcMode
 {
-    TM = 0; UM = 1; AM = 2; UNKNOWN_RLC_TYPE = 3;
+    TM = 0; UM = 1; AM = 2; UNKNOWN_RLC_MODE = 3;
+};
+
+/// The type of a UE's session: the PDU session types of a 5G core (TS 23.501
+/// 5.6.10), of which the IP ones are the PDN types of an EPC as well (TS 23.401)
+enum SessionType
+{
+    IP_V4 = 0; IP_V6 = 1; IP_V4V6 = 2; ETHERNET = 3; UNSTRUCTURED = 4;
+};
+
+/// Which core network's bearer model a bearer belongs to. An EPC bearer (an EPS
+/// bearer, LTE core) is selected by packet filters; a 5GC bearer is selected by
+/// the QFIs mapped onto it (SDAP).
+enum CoreNetwork
+{
+    CN_EPC = 0; CN_5GC = 1; UNKNOWN_CORE_NETWORK = 2;
+};
+
+/// Cell group a bearer's RLC bearer belongs to (TS 38.331 RLC-BearerConfig): the
+/// master cell group is the one the UE is anchored on, the secondary cell group the
+/// one a dual-connectivity secondary node serves. A bearer with both is a split
+/// bearer.
+enum CellGroup
+{
+    MCG = 0; SCG = 1; UNKNOWN_CELL_GROUP = 2;
 };
 
 /// Index for UL transmission map
@@ -92,7 +110,9 @@ enum SchedDiscipline
     MAXCI_OPT_MB = 4;
     MAXCI_COMP = 5;
     ALLOCATOR_BESTFIT = 6;
-    UNKNOWN_DISCIPLINE = 7;
+    QOS_PF = 7;
+    UNKNOWN_DISCIPLINE = 8;
+
 };
 
 // specifies how the final CQI will be computed from the multiband ones
@@ -159,7 +179,7 @@ enum LtePhyFrameType
     DATAPKT = 0;
     BROADCASTPKT  = 1;
     FEEDBACKPKT = 2;
-    HANDOVERPKT = 3;
+    BEACONPKT = 3;
     HARQPKT = 4;
     GRANTPKT = 5;
     RACPKT = 6;
@@ -187,15 +207,6 @@ enum CoreNodeType
     GNB = 3;          // 5G
     UPF = 4;
     UPF_MEC = 5;      // MEC
-};
-
-
-// Types of BSR  * TODO add LONG/TRUNCATED BSR
-enum BsrType
-{
-    SHORT_BSR  = 0;
-    D2D_SHORT_BSR = 1;
-    D2D_MULTI_SHORT_BSR  = 2;
 };
 
 

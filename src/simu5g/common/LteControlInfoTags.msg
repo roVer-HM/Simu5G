@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -14,19 +15,10 @@ import inet.common.TagBase;
 import inet.common.geometry.Geometry; // for Coord
 import inet.networklayer.contract.ipv4.Ipv4Address;
 import simu5g.common.LteCommon;
+import simu5g.common.LteControlInfo;
 import simu5g.stack.mac.amc.UserTxParams;
 
 namespace simu5g;
-
-//
-// Indication tag containing IP flow information
-// Usually sent by Ip2Nic to PDCP.
-//
-class IpFlowInd extends inet::TagBase {
-    inet::Ipv4Address srcAddr;          // Source IP address
-    inet::Ipv4Address dstAddr;          // Destination IP address
-    uint16 typeOfService = 0;           // IP Type of Service field
-}
 
 //
 // Indication tag containing source and destination node identifiers
@@ -39,30 +31,12 @@ class NodeIdentificationInd extends inet::TagBase {
 }
 
 //
-// Indication tag containing traffic direction (UL/DL/D2D)  and D2D peer information
-// Usually sent by PDCP to lower layers.
-//
-class TrafficDirectionInd extends inet::TagBase {
-    unsigned short direction enum(Direction);  // Traffic Direction (UL, DL, D2D)
-    MacNodeId d2dTxPeerId = NODEID_NONE;       // D2D transmitter peer ID
-    MacNodeId d2dRxPeerId = NODEID_NONE;       // D2D receiver peer ID
-}
-
-//
-// Indication tag containing traffic class for QoS handling.
-// Usually sent by PDCP to MAC layer.
-//
-class TrafficClassInd extends inet::TagBase {
-    unsigned short traffic enum(LteTrafficClass) = 0;      // LTE Traffic Class
-}
-
-//
-// Identifies the logical connection and multicast group for the packet.
+// Identifies the logical connection and D2D groupcast destination for the packet.
 // Usually sent by PDCP to RLC and MAC layers.
 //
 class LogicalConnectionInd extends inet::TagBase {
-    uint16 lcid = 0;                    // Logical Connection Identifier
-    int32 multicastGroupId = -1;        // Multicast group ID (-1 for unicast)
+    LogicalCid lcid;                    // Logical Connection Identifier
+    int32 d2dGroupId = -1;              // D2D groupcast id (-1 = not a groupcast flow)
 }
 
 //
@@ -70,7 +44,7 @@ class LogicalConnectionInd extends inet::TagBase {
 // Usually exchanged between PDCP and RLC layers.
 //
 class RlcConfigurationTagBase extends inet::TagBase {
-    unsigned short rlcType enum(LteRlcType) = 0;  // RLC mode (TM, UM, AM)
+    unsigned short rlcMode enum(RlcMode) = 0;  // RLC mode (TM, UM, AM)
 }
 
 //
@@ -85,15 +59,6 @@ class RlcConfigurationReq extends RlcConfigurationTagBase {
 // Usually sent by PDCP to RLC and MAC layers.
 //
 class RlcConfigurationInd extends RlcConfigurationTagBase {
-}
-
-//
-// Request tag that specifies whether to use NR or LTE.
-//
-// Usually sent by Ip2Nic to PDCP.
-//
-class TechnologyReq extends inet::TagBase {
-    bool useNR = false;                 // Use NR (5G) instead of LTE
 }
 
 //
@@ -154,6 +119,24 @@ class UserTransmissionParametersInd extends inet::TagBase {
 //
 class PhyReceptionInd extends inet::TagBase {
     bool deciderResult = false;         // Decoding result
+}
+
+//
+// Request tag containing the target node identifier for X2 data forwarding.
+// Used for both handover and dual connectivity operations to pass the target node parameter
+// when forwarding data packets via X2 interface through gates instead of direct method calls.
+//
+class X2TargetReq extends inet::TagBase {
+    MacNodeId targetNode = NODEID_NONE;  // Target node MAC ID for X2 forwarding
+}
+
+//
+// Indication tag containing the source node identifier for X2 data reception.
+// Used to pass the source node parameter when receiving data from X2 interface
+// through gates instead of direct method calls.
+//
+class X2SourceNodeInd extends inet::TagBase {
+    MacNodeId sourceNode = NODEID_NONE;  // Source node MAC ID from X2
 }
 
 cplusplus (UserTransmissionParametersInd::setUserTxParams) {{

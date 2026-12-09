@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -11,13 +12,19 @@
 
 #include "simu5g/background/cell/BackgroundCellChannelModel.h"
 #include "simu5g/background/cell/BackgroundScheduler.h"
-#include "simu5g/stack/phy/LtePhyBase.h"
-#include "simu5g/stack/phy/LtePhyUe.h"
-#include "simu5g/stack/phy/channelmodel/LteRealisticChannelModel.h"
+#include "simu5g/stack/phy/PhyBase.h"
+#include "simu5g/stack/phy/PhyUe.h"
+#include "simu5g/stack/phy/channelmodel/StochasticChannelModel.h"
+#include "simu5g/stack/phy/channelmodel/Tr36814PathLossModel.h"
 
 namespace simu5g {
 
 Define_Module(BackgroundCellChannelModel);
+
+BackgroundCellChannelModel::~BackgroundCellChannelModel()
+{
+    delete pathLoss_;
+}
 
 void BackgroundCellChannelModel::initialize(int stage)
 {
@@ -65,6 +72,22 @@ void BackgroundCellChannelModel::initialize(int stage)
 
         //get binder
         binder_.reference(this, "binderModule", true);
+
+        WATCH(lastComputedSF_);
+        WATCH(losMap_);
+        WATCH(lastCorrelationPoint_);
+        WATCH(jakesFadingMap_);
+    }
+    else if (stage == INITSTAGE_SIMU5G_AMC_SETUP) {
+        // carrierFrequencyHz_/GHz_/log10CarrierFrequencyGHz_ are set by
+        // setCarrierFrequency(), called by the owning BackgroundScheduler at
+        // INITSTAGE_SIMU5G_BINDER_ACCESS, which has completed for all
+        // modules by this later stage
+        pathLoss_ = new Tr36814PathLossModel();
+        pathLoss_->initialize(this, scenario_, hNodeB_, hUe_, hBuilding_, wStreet_,
+                inside_building_, inside_distance_,
+                carrierFrequencyHz_, carrierFrequencyGHz_, log10CarrierFrequencyGHz_,
+                tolerateMaxDistViolation_);
     }
 }
 
@@ -310,43 +333,11 @@ double BackgroundCellChannelModel::computeSpeed(const MacNodeId nodeId, const in
 
 void BackgroundCellChannelModel::computeLosProbability(double d, MacNodeId nodeId)
 {
-    double p = 0;
     if (!dynamicLos_) {
         losMap_[nodeId] = fixedLos_;
         return;
     }
-    switch (scenario_) {
-        case INDOOR_HOTSPOT:
-            if (d < 18)
-                p = 1;
-            else if (d >= 37)
-                p = 0.5;
-            else
-                p = exp((-1) * ((d - 18) / 27));
-            break;
-        case URBAN_MICROCELL:
-            p = (((18 / d) > 1) ? 1 : 18 / d) * (1 - exp(-1 * d / 36))
-                + exp(-1 * d / 36);
-            break;
-        case URBAN_MACROCELL:
-            p = (((18 / d) > 1) ? 1 : 18 / d) * (1 - exp(-1 * d / 36))
-                + exp(-1 * d / 36);
-            break;
-        case RURAL_MACROCELL:
-            if (d <= 10)
-                p = 1;
-            else
-                p = exp(-1 * (d - 10) / 200);
-            break;
-        case SUBURBAN_MACROCELL:
-            if (d <= 10)
-                p = 1;
-            else
-                p = exp(-1 * (d - 10) / 1000);
-            break;
-        default:
-            throw cRuntimeError("Wrong path-loss scenario value %d", scenario_);
-    }
+    double p = pathLoss_->computeLosProbability(d, d);
     double random = uniform(0.0, 1.0);
     if (random <= p)
         losMap_[nodeId] = true;
@@ -356,213 +347,15 @@ void BackgroundCellChannelModel::computeLosProbability(double d, MacNodeId nodeI
 
 double BackgroundCellChannelModel::computePathLoss(double distance, double dbp, bool los)
 {
-    //compute attenuation based on selected scenario and based on LOS or NLOS
-    double pathLoss = 0;
-    switch (scenario_) {
-        case INDOOR_HOTSPOT:
-            pathLoss = computeIndoor(distance, los);
-            break;
-        case URBAN_MICROCELL:
-            pathLoss = computeUrbanMicro(distance, los);
-            break;
-        case URBAN_MACROCELL:
-            pathLoss = computeUrbanMacro(distance, los);
-            break;
-        case RURAL_MACROCELL:
-            pathLoss = computeRuralMacro(distance, dbp, los);
-            break;
-        case SUBURBAN_MACROCELL:
-            pathLoss = computeSubUrbanMacro(distance, dbp, los);
-            break;
-        default:
-            throw cRuntimeError("Wrong value %d for path-loss scenario", scenario_);
-    }
-    return pathLoss;
-}
-
-double BackgroundCellChannelModel::computeIndoor(double d, bool los)
-{
-    double a, b;
-    if (los) {
-        if (d > 150 || d < 3)
-            throw cRuntimeError("Error LOS indoor path loss model is valid for 3<d<150");
-        a = 16.9;
-        b = 32.8;
-    }
-    else {
-        if (d > 250 || d < 6)
-            throw cRuntimeError("Error NLOS indoor path loss model is valid for 6<d<250");
-        a = 43.3;
-        b = 11.5;
-    }
-    return a * log10(d) + b + 20 * log10CarrierFrequencyGHz_;
-}
-
-double BackgroundCellChannelModel::computeUrbanMicro(double d, bool los)
-{
-    if (d < 10)
-        d = 10;
-
-    double dbp = 4 * (hNodeB_ - 1) * (hUe_ - 1)
-        * (carrierFrequencyHz_  / SPEED_OF_LIGHT);
-    if (los) {
-        // LOS situation
-        if (d > 5000) {
-            if (tolerateMaxDistViolation_)
-                return ATT_MAXDISTVIOLATED;
-            else
-                throw cRuntimeError("Error LOS urban microcell path loss model is valid for d<5000 m");
-        }
-        if (d < dbp)
-            return 22 * log10(d) + 28 + 20 * log10CarrierFrequencyGHz_;
-        else
-            return 40 * log10(d) + 7.8 - 18 * log10(hNodeB_ - 1)
-                   - 18 * log10(hUe_ - 1) + 2 * log10CarrierFrequencyGHz_;
-    }
-    // NLOS situation
-    if (d < 10)
-        throw cRuntimeError("Error NLOS urban microcell path loss model is valid for 10m < d ");
-    if (d > 5000) {
-        if (tolerateMaxDistViolation_)
-            return ATT_MAXDISTVIOLATED;
-        else
-            throw cRuntimeError("Error NLOS urban microcell path loss model is valid for d <2000 m");
-    }
-    return 36.7 * log10(d) + 22.7 + 26 * log10CarrierFrequencyGHz_;
-}
-
-double BackgroundCellChannelModel::computeUrbanMacro(double d, bool los)
-{
-    if (d < 10)
-        d = 10;
-
-    double dbp = 4 * (hNodeB_ - 1) * (hUe_ - 1)
-        * (carrierFrequencyHz_  / SPEED_OF_LIGHT);
-    if (los) {
-        if (d > 5000) {
-            if (tolerateMaxDistViolation_)
-                return ATT_MAXDISTVIOLATED;
-            else
-                throw cRuntimeError("Error LOS urban macrocell path loss model is valid for d<5000 m");
-        }
-        if (d < dbp)
-            return 22 * log10(d) + 28 + 20 * log10CarrierFrequencyGHz_;
-        else
-            return 40 * log10(d) + 7.8 - 18 * log10(hNodeB_ - 1)
-                   - 18 * log10(hUe_ - 1) + 2 * log10CarrierFrequencyGHz_;
-    }
-
-    if (d < 10)
-        throw cRuntimeError("Error NLOS urban macrocell path loss model is valid for 10m < d ");
-    if (d > 5000) {
-        if (tolerateMaxDistViolation_)
-            return ATT_MAXDISTVIOLATED;
-        else
-            throw cRuntimeError("Error NLOS urban macrocell path loss model is valid for d <5000 m");
-    }
-
-    double att = 161.04 - 7.1 * log10(wStreet_) + 7.5 * log10(hBuilding_)
-        - (24.37 - 3.7 * pow(hBuilding_ / hNodeB_, 2)) * log10(hNodeB_)
-        + (43.42 - 3.1 * log10(hNodeB_)) * (log10(d) - 3)
-        + 20 * log10CarrierFrequencyGHz_
-        - (3.2 * (pow(log10(11.75 * hUe_), 2)) - 4.97);
-    return att;
-}
-
-double BackgroundCellChannelModel::computeSubUrbanMacro(double d, double& dbp, bool los)
-{
-    if (d < 10)
-        d = 10;
-
-    dbp = 4 * (hNodeB_ - 1) * (hUe_ - 1)
-        * (carrierFrequencyHz_  / SPEED_OF_LIGHT);
-    if (los) {
-        if (d > 5000) {
-            if (tolerateMaxDistViolation_)
-                return ATT_MAXDISTVIOLATED;
-            else
-                throw cRuntimeError("Error LOS suburban macrocell path loss model is valid for d<5000 m");
-        }
-        double a1 = (0.03 * pow(hBuilding_, 1.72));
-        double b1 = 0.044 * pow(hBuilding_, 1.72);
-        double a = (a1 < 10) ? a1 : 10;
-        double b = (b1 < 14.72) ? b1 : 14.72;
-        if (d < dbp) {
-            double first = 20 * log10((40 * M_PI * d * carrierFrequencyHz_) / 3);
-            double second = a * log10(d);
-            double fourth = 0.002 * log10(hBuilding_) * d;
-            return first + second - b + fourth;
-        }
-        else
-            return 20 * log10((40 * M_PI * dbp * carrierFrequencyHz_) / 3)
-                   + a * log10(dbp) - b + 0.002 * log10(hBuilding_) * dbp
-                   + 40 * log10(d / dbp);
-    }
-    if (d > 5000) {
-        if (tolerateMaxDistViolation_)
-            return ATT_MAXDISTVIOLATED;
-        else
-            throw cRuntimeError("Error NLOS suburban macrocell path loss model is valid for 10 < d < 5000 m");
-    }
-    double att = 161.04 - 7.1 * log10(wStreet_) + 7.5 * log10(hBuilding_)
-        - (24.37 - 3.7 * pow(hBuilding_ / hNodeB_, 2)) * log10(hNodeB_)
-        + (43.42 - 3.1 * log10(hNodeB_)) * (log10(d) - 3)
-        + 20 * log10CarrierFrequencyGHz_
-        - (3.2 * (pow(log10(11.75 * hUe_), 2)) - 4.97);
-    return att;
-}
-
-double BackgroundCellChannelModel::computeRuralMacro(double d, double& dbp, bool los)
-{
-    if (d < 10)
-        d = 10;
-
-    dbp = 4 * (hNodeB_ - 1) * (hUe_ - 1)
-        * (carrierFrequencyHz_  / SPEED_OF_LIGHT);
-    if (los) {
-        // LOS situation
-        if (d > 10000) {
-            if (tolerateMaxDistViolation_)
-                return ATT_MAXDISTVIOLATED;
-            else
-                throw cRuntimeError("Error LOS rural macrocell path loss model is valid for d < 10000 m");
-        }
-
-        double a1 = (0.03 * pow(hBuilding_, 1.72));
-        double b1 = 0.044 * pow(hBuilding_, 1.72);
-        double a = (a1 < 10) ? a1 : 10;
-        double b = (b1 < 14.72) ? b1 : 14.72;
-        if (d < dbp)
-            return 20 * log10((40 * M_PI * d * carrierFrequencyHz_) / 3)
-                   + a * log10(d) - b + 0.002 * log10(hBuilding_) * d;
-        else
-            return 20 * log10((40 * M_PI * dbp * carrierFrequencyHz_) / 3)
-                   + a * log10(dbp) - b + 0.002 * log10(hBuilding_) * dbp
-                   + 40 * log10(d / dbp);
-    }
-    // NLOS situation
-    if (d > 5000) {
-        if (tolerateMaxDistViolation_)
-            return ATT_MAXDISTVIOLATED;
-        else
-            throw cRuntimeError("Error NLOS rural macrocell path loss model is valid for d<5000 m");
-    }
-
-    double att = 161.04 - 7.1 * log10(wStreet_) + 7.5 * log10(hBuilding_)
-        - (24.37 - 3.7 * pow(hBuilding_ / hNodeB_, 2)) * log10(hNodeB_)
-        + (43.42 - 3.1 * log10(hNodeB_)) * (log10(d) - 3)
-        + 20 * log10CarrierFrequencyGHz_
-        - (3.2 * (pow(log10(11.75 * hUe_), 2)) - 4.97);
-    return att;
+    return pathLoss_->computePathLoss(distance, distance, los);
 }
 
 double BackgroundCellChannelModel::computeShadowing(double sqrDistance, MacNodeId nodeId, double speed)
 {
     double mean = 0;
-    double dbp = 0.0;
-    //Get std deviation according to los/nlos and selected scenario
 
-    double stdDev = getStdDev(sqrDistance < dbp, nodeId);
+    // Get std deviation according to los/nlos and selected scenario
+    double stdDev = pathLoss_->getShadowingStdDev(sqrDistance, sqrDistance, losMap_[nodeId]);
     double time = 0;
     double space = 0;
     double att;
@@ -613,36 +406,6 @@ double BackgroundCellChannelModel::computeShadowing(double sqrDistance, MacNodeI
         att = lastComputedSF_.at(nodeId).second;
     }
     return att;
-}
-
-double BackgroundCellChannelModel::getStdDev(bool dist, MacNodeId nodeId)
-{
-    switch (scenario_) {
-        case URBAN_MICROCELL:
-        case INDOOR_HOTSPOT:
-            if (losMap_[nodeId])
-                return 3.;
-            else
-                return 4.;
-        case URBAN_MACROCELL:
-            if (losMap_[nodeId])
-                return 4.;
-            else
-                return 6.;
-        case RURAL_MACROCELL:
-        case SUBURBAN_MACROCELL:
-            if (losMap_[nodeId]) {
-                if (dist)
-                    return 4.;
-                else
-                    return 6.;
-            }
-            else
-                return 8.;
-        default:
-            throw cRuntimeError("Wrong path-loss scenario value %d", scenario_);
-    }
-    return 0.0;
 }
 
 double BackgroundCellChannelModel::computeAngle(inet::Coord center, inet::Coord point) {
@@ -862,7 +625,7 @@ bool BackgroundCellChannelModel::computeDownlinkInterference(MacNodeId bgUeId, i
         // initialize eNb data structures
         if (!enb->init) {
             // obtain a reference to enb phy and obtain tx power
-            enb->phy = check_and_cast<LtePhyBase *>(binder_->getPhyByNodeId(id));
+            enb->phy = check_and_cast<PhyBase *>(binder_->getPhyByNodeId(id));
 
             enb->txPwr = enb->phy->getTxPwr();//dBm
 
@@ -880,7 +643,7 @@ bool BackgroundCellChannelModel::computeDownlinkInterference(MacNodeId bgUeId, i
 
         Coord bsPos = enb->phy->getCoord();
 
-        LteRealisticChannelModel *interfChanModel = dynamic_cast<LteRealisticChannelModel *>(enb->phy->getChannelModel(carrierFrequency));
+        StochasticChannelModel *interfChanModel = dynamic_cast<StochasticChannelModel *>(enb->phy->getChannelModel(carrierFrequency));
 
         // if the interfering BS does not use the selected carrier frequency, skip it
         if (interfChanModel == nullptr) {
@@ -947,10 +710,10 @@ bool BackgroundCellChannelModel::computeUplinkInterference(MacNodeId bgUeId, ine
                 Direction dir = ueInfo.dir;
                 double txPwr;
                 inet::Coord ueCoord;
-                LtePhyUe *uePhy = nullptr;
+                PhyUe *uePhy = nullptr;
                 TrafficGeneratorBase *trafficGen = nullptr;
                 if (ueInfo.phy != nullptr) {
-                    uePhy = check_and_cast<LtePhyUe *>(ueInfo.phy);
+                    uePhy = check_and_cast<PhyUe *>(ueInfo.phy);
                     txPwr = uePhy->getTxPwr(dir);
                     ueCoord = uePhy->getCoord();
                 }

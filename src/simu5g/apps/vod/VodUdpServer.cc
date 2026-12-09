@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -39,6 +40,7 @@ void VodUdpServer::initialize(int stage)
     // set up Udp socket
     socket.setOutputGate(gate("socketOut"));
     socket.bind(serverPort);
+    socket.setCallback(this);
     int tos = par("tos");
     if (tos != -1)
         socket.setTos(tos);
@@ -74,6 +76,9 @@ void VodUdpServer::initialize(int stage)
     double start = par("startTime");
     double offset = start + simTime().dbl();
     scheduleAt(offset, timer);
+
+    WATCH(clientAddr);
+    WATCH(numStreams);
 }
 
 void VodUdpServer::finish()
@@ -118,7 +123,22 @@ void VodUdpServer::handleMessage(cMessage *msg)
             handleSVCMessage(msg);
     }
     else
-        delete msg;
+        socket.processMessage(msg);
+}
+
+void VodUdpServer::socketDataArrived(UdpSocket *socket, Packet *packet)
+{
+    delete packet;
+}
+
+void VodUdpServer::socketErrorArrived(UdpSocket *socket, Indication *indication)
+{
+    EV_WARN << "Ignoring UDP error report " << indication->getName() << endl;
+    delete indication;
+}
+
+void VodUdpServer::socketClosed(UdpSocket *socket)
+{
 }
 
 void VodUdpServer::handleSVCMessage(cMessage *msg)

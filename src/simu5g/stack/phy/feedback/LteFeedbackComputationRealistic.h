@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -30,13 +31,13 @@ class LteFeedbackComputationRealistic : public LteFeedbackComputation
 
   protected:
     // Rank computation
-    unsigned int computeRank(MacNodeId id);
+    virtual unsigned int computeRank(MacNodeId id);
     // Generate base feedback for all types of feedback (all bands, preferred, wideband)
     void generateBaseFeedback(int numBands, int numPreferredBands, LteFeedback& fb, FeedbackType fbType, int cw,
             RbAllocationType rbAllocationType, TxMode txmode, std::vector<double> snr);
     // Get CQI from BLER Curves
-    Cqi getCqi(TxMode txmode, double snr);
-    double meanSnr(std::vector<double> snr);
+    virtual Cqi getCqi(TxMode txmode, double snr);
+    virtual double meanSnr(std::vector<double> snr);
 
   public:
     LteFeedbackComputationRealistic(Binder *binder, double targetBler, unsigned int numBands);

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -13,14 +14,18 @@
 package simu5g.common.binder;
 
 //
-// Binder module
-//
 // The Binder module functions as a global repository of network-related information
 // utilized throughout the simulation for various control-plane functionalities. It provides
 // a centralized storage and access point for data such as network configurations and
 // operational parameters.
-// Only one instance of this module is permitted within the entire network, ensuring
-// the consistency and integrity of the shared information.
+//
+// One instance serves one cellular network: the base stations, UEs and core-network
+// entities that share a node-id (MacNodeId) space, and with it the cell associations,
+// dual-connectivity relations, X2 peerings and multicast groups keyed by those ids.
+// The module is always reached through module paths supplied in parameters
+// (binderModule), never through hardcoded ones, so one simulation may hold several
+// cellular networks side by side, each with its own Binder and ~BearerConfigurator,
+// provided every module references those of its own network.
 //
 simple Binder
 {
@@ -28,5 +33,9 @@ simple Binder
         int blerShift = default(0);
         double maxDataRatePerRb @unit("Mbps") = default(1.16Mbps);
         bool printTrafficGeneratorConfig = default(false);
+        // Notification (not a statistic): carries the id of a node that has just been
+        // unregistered, so that holders of per-node state outside this module -- notably the
+        // optional D2D layer, which the core must not reference -- can purge it.
+        @signal[nodeUnregistered](type=long);
         @display("i=block/cogwheel");
 }

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -29,13 +30,13 @@ simple ComponentCarrier
 
         string binderModule = default("binder");
 
-        // Carrier Frequency (GHz) -->
+        // Carrier Frequency (GHz)
         double carrierFrequency @unit("GHz") = default(2GHz);
 
-        // number of bands for this channel
+        // Number of bands for this channel
         int numBands = default(6);
 
-        // numerology index
+        // Numerology index
         int numerologyIndex = default(0);
 
     // TDD slot format index

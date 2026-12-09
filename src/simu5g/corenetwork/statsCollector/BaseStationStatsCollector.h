@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -20,8 +21,7 @@
 #include "simu5g/corenetwork/statsCollector/L2Measures/L2MeasBase.h"
 #include "simu5g/common/cellInfo/CellInfo.h"
 #include "simu5g/stack/mac/LteMacEnb.h"
-#include "simu5g/stack/pdcp/LtePdcp.h"
-#include "simu5g/stack/rlc/um/LteRlcUm.h"
+#include "simu5g/stack/rlc/RlcMux.h"
 #include "simu5g/stack/packetFlowObserver/PacketFlowObserverEnb.h"
 
 namespace simu5g {
@@ -48,9 +48,8 @@ class BaseStationStatsCollector : public cSimpleModule
     mec::Ecgi ecgi_;
 
     // LTE NIC layers
-    inet::ModuleRefByPar<LtePdcpEnb> pdcp_;
     inet::ModuleRefByPar<LteMacEnb> mac_;
-    inet::ModuleRefByPar<LteRlcUm> rlc_;
+    inet::ModuleRefByPar<RlcMux> rlc_;
     inet::ModuleRefByPar<PacketFlowObserverEnb> packetFlowObserver_;
 
     inet::ModuleRefByPar<CellInfo> cellInfo_;

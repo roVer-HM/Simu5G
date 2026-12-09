@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -36,16 +37,28 @@ class LteMacEnb;
 typedef std::map<Remote, std::vector<std::vector<LteSummaryBuffer>>> History_;
 
 /**
- * @class LteAMC
  * @brief Lte AMC module for Omnet++ simulator
  *
  * TODO
  */
-class LteAmc
+class LteAmc : public cSimpleModule
 {
-  private:
-    AmcPilot *getAmcPilot(const cPar& amcMode);
-    MacNodeId getNextHop(MacNodeId dst);
+  protected:
+    /// Factory for the AMC pilot selected by the amcMode parameter; supported names depend on the AMC implementation.
+    virtual AmcPilot *createAmcPilot(const char *amcMode);
+
+    // D2D routing seams: the base services DL/UL directly and routes any other
+    // (D2D) direction here. The base implementations reject the direction; the
+    // D2D AMC subclasses override them to service the D2D structures.
+    virtual void printTxParamsForDirection(Direction dir, GHz carrierFrequency);
+    virtual bool existTxParamsForDirection(MacNodeId id, Direction dir, GHz carrierFrequency);
+    virtual const UserTxParams& setTxParamsForDirection(MacNodeId id, Direction dir, UserTxParams& info, GHz carrierFrequency);
+    virtual const UserTxParams& getTxParamsForDirection(MacNodeId id, Direction dir, GHz carrierFrequency);
+    virtual McsTable *getMcsTableForDirection(Direction dir);
+    virtual void rescaleMcsForDirection(double rePerRb, Direction dir);
+    virtual void detachUserForDirection(MacNodeId nodeId, Direction dir);
+    virtual void attachUserForDirection(MacNodeId nodeId, Direction dir);
+    virtual void testUeForDirection(MacNodeId nodeId, Direction dir);
 
   public:
     void printParameters();
@@ -63,37 +76,29 @@ class LteAmc
     MacCellId cellId_;
     McsTable dlMcsTable_;
     McsTable ulMcsTable_;
-    McsTable d2dMcsTable_;
     double mcsScaleDl_;
     double mcsScaleUl_;
-    double mcsScaleD2D_;
     int numAntennas_;
     RemoteSet remoteSet_;
     ConnectedUesMap dlConnectedUe_;
     ConnectedUesMap ulConnectedUe_;
-    ConnectedUesMap d2dConnectedUe_;
     std::map<MacNodeId, unsigned int> dlNodeIndex_;
     std::map<MacNodeId, unsigned int> ulNodeIndex_;
-    std::map<MacNodeId, unsigned int> d2dNodeIndex_;
     std::vector<MacNodeId> dlRevNodeIndex_;
     std::vector<MacNodeId> ulRevNodeIndex_;
-    std::vector<MacNodeId> d2dRevNodeIndex_;
 
     // one tx param per carrier
     std::map<GHz, std::vector<UserTxParams>> dlTxParams_;
     std::map<GHz, std::vector<UserTxParams>> ulTxParams_;
-    std::map<GHz, std::vector<UserTxParams>> d2dTxParams_;
 
     int fType_; //CQI synchronization Debugging
 
     // one History per carrier
     std::map<GHz, History_> dlFeedbackHistory_;
     std::map<GHz, History_> ulFeedbackHistory_;
-    std::map<GHz, std::map<MacNodeId, History_>> d2dFeedbackHistory_;
 
     unsigned int fbhbCapacityDl_;
     unsigned int fbhbCapacityUl_;
-    unsigned int fbhbCapacityD2D_;
     simtime_t lb_;
     simtime_t ub_;
     double cqiComputationWeight_;
@@ -101,11 +106,15 @@ class LteAmc
     History_ *getHistory(Direction dir, GHz carrierFrequency);
 
   public:
-    LteAmc(LteMacEnb *mac, Binder *binder, CellInfo *cellInfo, int numAntennas);
-    LteAmc(const LteAmc& other) { operator=(other); }
-    LteAmc& operator=(const LteAmc& other);
-    void initialize();
+    LteAmc() {}
     virtual ~LteAmc();
+
+  protected:
+    void initialize(int stage) override;
+    int numInitStages() const override { return inet::NUM_INIT_STAGES; }
+    void handleMessage(cMessage *msg) override { throw cRuntimeError("LteAmc does not handle messages"); }
+
+  public:
     void setfType(int f)
     {
         fType_ = f;
@@ -116,16 +125,8 @@ class LteAmc
         return fType_;
     }
 
-    // CodeRate MCS rescaling
-    void rescaleMcs(double rePerRb, Direction dir = DL);
-
-    void pushFeedback(MacNodeId id, Direction dir, LteFeedback fb, GHz carrierFrequency);
-    void pushFeedbackD2D(MacNodeId id, LteFeedback fb, MacNodeId peerId, GHz carrierFrequency);
-    const LteSummaryFeedback& getFeedback(MacNodeId id, Remote antenna, TxMode txMode, const Direction dir, GHz carrierFrequency);
-    const LteSummaryFeedback& getFeedbackD2D(MacNodeId id, Remote antenna, TxMode txMode, MacNodeId peerId, GHz carrierFrequency);
-
-    //used when it is necessary to know if the requested feedback exists or not
-    // LteSummaryFeedback getFeedback(MacNodeId id, Remote antenna, TxMode txMode, const Direction dir,bool& valid);
+    virtual void pushFeedback(MacNodeId id, Direction dir, LteFeedback fb, GHz carrierFrequency);
+    virtual const LteSummaryFeedback& getFeedback(MacNodeId id, Remote antenna, TxMode txMode, const Direction dir, GHz carrierFrequency);
 
     const RemoteSet *getAntennaSet()
     {
@@ -133,9 +134,9 @@ class LteAmc
     }
 
     bool existTxParams(MacNodeId id, const Direction dir, GHz carrierFrequency);
-    const UserTxParams& getTxParams(MacNodeId id, const Direction dir, GHz carrierFrequency);
-    const UserTxParams& setTxParams(MacNodeId id, const Direction dir, UserTxParams& info, GHz carrierFrequency);
-    const UserTxParams& computeTxParams(MacNodeId id, const Direction dir, GHz carrierFrequency);
+    virtual const UserTxParams& getTxParams(MacNodeId id, const Direction dir, GHz carrierFrequency);
+    virtual const UserTxParams& setTxParams(MacNodeId id, const Direction dir, UserTxParams& info, GHz carrierFrequency);
+    virtual const UserTxParams& computeTxParams(MacNodeId id, const Direction dir, GHz carrierFrequency);
     virtual unsigned int computeBitsOnNRbs(MacNodeId id, Band b, unsigned int blocks, const Direction dir, GHz carrierFrequency);
     virtual unsigned int computeBitsOnNRbs(MacNodeId id, Band b, Codeword cw, unsigned int blocks, const Direction dir, GHz carrierFrequency);
     virtual unsigned int computeBytesOnNRbs(MacNodeId id, Band b, unsigned int blocks, const Direction dir, GHz carrierFrequency);
@@ -150,28 +151,28 @@ class LteAmc
     UsableBands *getPilotUsableBands(MacNodeId id);
 
     // utilities - do not involve pilot invocation
-    unsigned int getItbsPerCqi(Cqi cqi, const Direction dir);
+    virtual unsigned int getItbsPerCqi(Cqi cqi, const Direction dir);
 
     /*
      * Access the correct itbs2tbs conversion table given cqi and layer number
      */
-    const unsigned int *readTbsVect(Cqi cqi, unsigned int layers, Direction dir);
+    virtual const unsigned int *readTbsVect(Cqi cqi, unsigned int layers, Direction dir);
 
     /*
      * given <cqi> and <layers> returns bytes allocable in <blocks>
      */
-    unsigned int blockGain(Cqi cqi, unsigned int layers, unsigned int blocks, Direction dir);
+    virtual unsigned int blockGain(Cqi cqi, unsigned int layers, unsigned int blocks, Direction dir);
 
     /*
      * given <cqi> and <layers> returns blocks capable of carrying  <bytes>
      */
-    unsigned int bytesGain(Cqi cqi, unsigned int layers, unsigned int bytes, Direction dir);
+    virtual unsigned int bytesGain(Cqi cqi, unsigned int layers, unsigned int bytes, Direction dir);
 
     // ---------------------------
     void writeCqiWeight(double weight);
-    Cqi readWbCqi(const CqiVector& cqi);
-    void detachUser(MacNodeId nodeId, Direction dir);
-    void attachUser(MacNodeId nodeId, Direction dir);
+    virtual Cqi readWbCqi(const CqiVector& cqi);
+    virtual void detachUser(MacNodeId nodeId, Direction dir);
+    virtual void attachUser(MacNodeId nodeId, Direction dir);
     void testUe(MacNodeId nodeId, Direction dir);
     AmcPilot *getPilot() const
     {
@@ -183,12 +184,26 @@ class LteAmc
         return cellInfo_;
     }
 
+    Binder *getBinder()
+    {
+        return binder_;
+    }
+
+    MacNodeId getMacNodeId()
+    {
+        return nodeId_;
+    }
+
+    // Resolve the next hop (serving node) for the given destination, or the
+    // destination itself if this cell is its master.
+    MacNodeId getServingNodeOrSelf(MacNodeId dst);
+
     inet::Coord getUePosition(MacNodeId id)
     {
         return cellInfo_->getUePosition(id);
     }
 
-    std::vector<Cqi> readMultiBandCqi(MacNodeId id, const Direction dir, GHz carrierFrequency);
+    virtual std::vector<Cqi> readMultiBandCqi(MacNodeId id, const Direction dir, GHz carrierFrequency);
 
     int getSystemNumBands() { return numBands_; }
 

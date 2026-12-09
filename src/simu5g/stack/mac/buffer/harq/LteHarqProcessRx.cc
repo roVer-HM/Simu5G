@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -80,7 +81,6 @@ bool LteHarqProcessRx::isEvaluated(Codeword cw)
     return false;
 }
 
-//LteHarqFeedback *LteHarqProcessRx::createFeedback(Codeword cw)
 Packet *LteHarqProcessRx::createFeedback(Codeword cw)
 {
     if (!isEvaluated(cw))
@@ -96,7 +96,6 @@ Packet *LteHarqProcessRx::createFeedback(Codeword cw)
     fb->setResult(result_.at(cw));
     fb->setFbMacPduId(pdu->getMacPduId());
     fb->setChunkLength(b(1)); // TODO: should be 0
-    // fb->setByteLength(0);
     auto pkt = new Packet("harqFeedback");
     pkt->insertAtFront(fb);
 
@@ -121,7 +120,7 @@ Packet *LteHarqProcessRx::createFeedback(Codeword cw)
         else {
             if (macOwner_->getNodeType() == NODEB) {
                 // signal the MAC the need for retransmission
-                check_and_cast<LteMacEnb *>(macOwner_.get())->signalProcessForRtx(pduInfo->getSourceId(), pduInfo->getCarrierFrequency(), (Direction)pduInfo->getDirection());
+                check_and_cast<LteMacEnb *>(macOwner_.get())->signalProcessForRtx(pduInfo->getSourceId(), pduInfo->getCarrierFrequency(), pduInfo->getDirection());
             }
         }
     }

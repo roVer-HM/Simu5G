@@ -1,41 +1,29 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
 // The above files and the present reference are part of the software itself,
 // and cannot be removed from it.
 //
-#include <iostream>
-#include <inet/common/ModuleAccess.h>
-#include <inet/common/IInterfaceRegistrationListener.h>
+#include <inet/common/ProtocolTag_m.h>
 #include <inet/common/socket/SocketTag_m.h>
-
-#include <inet/transportlayer/tcp_common/TcpHeader.h>
-#include <inet/transportlayer/udp/Udp.h>
-#include <inet/transportlayer/udp/UdpHeader_m.h>
-#include <inet/transportlayer/common/L4Tools.h>
-
-#include <inet/networklayer/common/NetworkInterface.h>
-#include <inet/networklayer/ipv4/Ipv4InterfaceData.h>
-#include <inet/networklayer/ipv4/Ipv4Route.h>
-#include <inet/networklayer/ipv4/IIpv4RoutingTable.h>
-#include <inet/networklayer/common/L3Tools.h>
-#include <inet/networklayer/ipv4/Ipv4Header_m.h>
-
 #include <inet/linklayer/common/InterfaceTag_m.h>
-
 #include "simu5g/stack/ip2nic/Ip2Nic.h"
-#include "simu5g/stack/mac/LteMacBase.h"
+
 #include "simu5g/common/binder/Binder.h"
-#include "simu5g/common/cellInfo/CellInfo.h"
+#include "simu5g/common/L3Utils.h"
 #include "simu5g/common/LteControlInfoTags_m.h"
+#include "simu5g/common/SessionTag_m.h"
+#include "simu5g/common/UplinkUeTag_m.h"
+#include <inet/linklayer/ethernet/common/Ethernet.h>
+#include <inet/linklayer/ethernet/common/EthernetMacHeader_m.h>
 
 namespace simu5g {
 
-using namespace std;
 using namespace inet;
 using namespace omnetpp;
 
@@ -44,199 +32,201 @@ Define_Module(Ip2Nic);
 void Ip2Nic::initialize(int stage)
 {
     if (stage == inet::INITSTAGE_LOCAL) {
-        stackGateOut_ = gate("stackNic$o");
+        stackGateOut_ = gate("stackOut");
         ipGateOut_ = gate("upperLayerOut");
 
-        setNodeType(par("nodeType").stdstringValue());
-
-        hoManager_.reference(this, "handoverManagerModule", false);
+        nodeType_ = aToNodeType(par("nodeType").stdstringValue());
 
         binder_.reference(this, "binderModule", true);
+        connectionControl_.reference(this, "connectionControlModule", true);
 
-        NetworkInterface *nic = getContainingNicModule(this);
-        dualConnectivityEnabled_ = nic->par("dualConnectivityEnabled").boolValue();
-        if (dualConnectivityEnabled_)
-            sbTable_ = new SplitBearersTable();
-    }
-    else if (stage == INITSTAGE_SIMU5G_REGISTRATIONS) {
+        networkIf = getContainingNicModule(this);
+        dualConnectivityEnabled_ = networkIf->par("dualConnectivityEnabled").boolValue();
+
         if (nodeType_ == NODEB) {
-            // TODO: not so elegant
             cModule *bs = getContainingNode(this);
             nodeId_ = MacNodeId(bs->par("macNodeId").intValue());
-            bool isNr = bs->par("nodeType").stdstringValue() == "GNODEB";
-            binder_->registerNode(nodeId_, bs, nodeType_, isNr);
-
-            // display node ID above node icon
-            bs->getDisplayString().setTagArg("t", 0, opp_stringf("nodeId=%d", nodeId_).c_str());
         }
         else if (nodeType_ == UE) {
             cModule *ue = getContainingNode(this);
-            servingNodeId_ = MacNodeId(ue->par("servingNodeId").intValue());
             nodeId_ = MacNodeId(ue->par("macNodeId").intValue());
-            binder_->registerNode(nodeId_, ue, nodeType_, false);
-            ue->getDisplayString().setTagArg("t", 0, opp_stringf("nodeId=%d", nodeId_).c_str());
-
-            if (ue->hasPar("nrServingNodeId") && ue->par("nrServingNodeId").intValue() != 0) { // register also the NR MacNodeId
-                nrServingNodeId_ = MacNodeId(ue->par("nrServingNodeId").intValue());
+            if (ue->hasPar("nrMacNodeId"))
                 nrNodeId_ = MacNodeId(ue->par("nrMacNodeId").intValue());
-                binder_->registerNode(nrNodeId_, ue, nodeType_, true);
-                ue->getDisplayString().setTagArg("t", 0, opp_stringf("nodeId=%d/%d", nodeId_, nrNodeId_).c_str());
+            sessionType_ = aToSessionType(par("sessionType").stdstringValue());
+        }
+
+        WATCH(flowBindings_);
+        WATCH(releasedUes_);
+        WATCH(lteServingNodeId_);
+        WATCH(nrServingNodeId_);
+    }
+    else if (stage == INITSTAGE_SIMU5G_BINDER_ACCESS) {
+        isNr_ = par("isNr");
+
+        hasSdap_ = par("hasSdap").boolValue();
+        establishBearersOnDemand_ = par("establishBearersOnDemand").boolValue();
+
+        if (dualConnectivityEnabled_) {
+            if (nodeType_ == NODEB) {
+                // note: not the isNr_ parameter, which EN-DC sets on the LTE master too
+                anchorNr_ = binder_->isNrNodeB(nodeId_);
+            }
+            else {
+                // the anchor stack is the one attached to a master node
+                MacNodeId sLte = binder_->getServingNode(nodeId_);
+                MacNodeId sNr = (nrNodeId_ != NODEID_NONE) ? binder_->getServingNode(nrNodeId_) : NODEID_NONE;
+                bool lteFacesMaster = sLte != NODEID_NONE && binder_->getMasterNodeOrSelf(sLte) == sLte;
+                bool nrFacesMaster = sNr != NODEID_NONE && binder_->getMasterNodeOrSelf(sNr) == sNr;
+                anchorNr_ = nrFacesMaster && !lteFacesMaster;
+                anchorId_ = anchorNr_ ? nrNodeId_ : nodeId_;
             }
         }
 
-        registerInterface();
-    }
-    else if (stage == INITSTAGE_SIMU5G_NODE_RELATIONSHIPS) {
-        if (nodeType_ == NODEB) {
-            cModule *bs = getContainingNode(this);
-            MacNodeId masterId = MacNodeId(bs->par("masterId").intValue());
-            binder_->registerMasterNode(masterId, nodeId_);  // note: even if masterId == NODEID_NONE!
-        }
-        if (nodeType_ == UE) {
-            binder_->registerServingNode(servingNodeId_, nodeId_);
-            if (nrNodeId_ != NODEID_NONE)
-                binder_->registerServingNode(nrServingNodeId_, nrNodeId_);
-        }
-    }
-    else if (stage == inet::INITSTAGE_STATIC_ROUTING) {
-        if (nodeType_ == UE) {
-            // TODO: shift to routing stage
-            // if the UE has been created dynamically, we need to manually add a default route having our cellular interface as output interface
-            // otherwise we are not able to reach devices outside the cellular network
-            if (NOW > 0) {
-                /**
-                 * TODO: might need a bit more care, if the interface has changed, the query might, too
-                 */
-                IIpv4RoutingTable *irt = getModuleFromPar<IIpv4RoutingTable>(par("routingTableModule"), this);
-                Ipv4Route *defaultRoute = new Ipv4Route();
-                defaultRoute->setDestination(inet::Ipv4Address::UNSPECIFIED_ADDRESS);
-                defaultRoute->setNetmask(inet::Ipv4Address::UNSPECIFIED_ADDRESS);
-
-                defaultRoute->setInterface(networkIf);
-
-                irt->addRoute(defaultRoute);
-
-                // workaround for nodes using the HostAutoConfigurator:
-                // Since the HostAutoConfigurator calls setBroadcast(true) for all
-                // interfaces in setupNetworking called in INITSTAGE_SIMU5G_NETWORK_CONFIGURATION
-                // we must reset it to false since the cellular NIC does not support broadcasts
-                // at the moment
-                networkIf->setBroadcast(false);
-            }
-        }
-    }
-    else if (stage == inet::INITSTAGE_TRANSPORT_LAYER) {
-        registerMulticastGroups();
+        WATCH(anchorNr_);
+        WATCH(anchorId_);
     }
 }
 
 void Ip2Nic::handleMessage(cMessage *msg)
 {
-    if (nodeType_ == NODEB) {
-        // message from IP Layer: send to stack
-        if (msg->getArrivalGate()->isName("upperLayerIn")) {
-            auto ipDatagram = check_and_cast<Packet *>(msg);
-            fromIpBs(ipDatagram);
+    if (msg->getArrivalGate()->isName("upperLayerIn")) {
+        if (nodeType_ == NODEB)
+            toStackBs(check_and_cast<Packet*>(msg));
+        else {
+            toStackUe(check_and_cast<Packet*>(msg));
         }
-        // message from stack: send to peer
-        else if (msg->getArrivalGate()->isName("stackNic$i")) {
-            auto pkt = check_and_cast<Packet *>(msg);
-            pkt->removeTagIfPresent<SocketInd>();
-            removeAllSimu5GTags(pkt);
-
+    }
+    else if (msg->getArrivalGate()->isName("stackIn")) {
+        EV << "Ip2Nic: message from stack: sending up" << endl;
+        auto pkt = check_and_cast<Packet *>(msg);
+        pkt->removeTagIfPresent<SocketInd>();
+        // at a base station, the UE the datagram came from, whose session's uplink
+        // tunnel carries it on (see GtpUser)
+        MacNodeId sourceUe = (nodeType_ == NODEB) ? pkt->getTag<FlowControlInfo>()->getSourceId() : NODEID_NONE;
+        removeAllSimu5GTags(pkt);
+        // the transmitting node's, which the packet may still carry over the air
+        pkt->removeTagIfPresent<IpHeaderFieldsTag>();
+        if (nodeType_ == NODEB) {
+            pkt->addTag<UplinkUeTag>()->setUeNodeId(sourceUe);
             toIpBs(pkt);
         }
-        else {
-            // error: drop message
-            EV << "Ip2Nic::handleMessage - (E/GNODEB): Wrong gate " << msg->getArrivalGate()->getName() << endl;
-            delete msg;
-        }
-    }
-    else if (nodeType_ == UE) {
-        // message from transport: send to stack
-        if (msg->getArrivalGate()->isName("upperLayerIn")) {
-
-            auto ipDatagram = check_and_cast<Packet *>(msg);
-            EV << "LteIp: message from transport: send to stack" << endl;
-            fromIpUe(ipDatagram);
-        }
-        else if (msg->getArrivalGate()->isName("stackNic$i")) {
-            // message from stack: send to transport
-            EV << "LteIp: message from stack: send to transport" << endl;
-            auto pkt = check_and_cast<Packet *>(msg);
-            pkt->removeTagIfPresent<SocketInd>();
-            removeAllSimu5GTags(pkt);
+        else
             toIpUe(pkt);
-        }
-        else {
-            // error: drop message
-            EV << "Ip2Nic (UE): Wrong gate " << msg->getArrivalGate()->getName() << endl;
-            delete msg;
-        }
-    }
-}
-
-void Ip2Nic::setNodeType(std::string s)
-{
-    nodeType_ = aToNodeType(s);
-    EV << "Node type: " << s << endl;
-}
-
-void Ip2Nic::fromIpUe(Packet *datagram)
-{
-    EV << "Ip2Nic::fromIpUe - message from IP layer: send to stack: " << datagram->str() << std::endl;
-    // Remove control info from IP datagram
-    datagram->removeTagIfPresent<SocketInd>();
-    removeAllSimu5GTags(datagram);
-
-    // Remove InterfaceReq Tag (we already are on an interface now)
-    datagram->removeTagIfPresent<InterfaceReq>();
-
-    if (ueHold_) {
-        // hold packets until handover is complete
-        ueHoldFromIp_.push_back(datagram);
     }
     else {
-        if (servingNodeId_ == NODEID_NONE && nrServingNodeId_ == NODEID_NONE) { // UE is detached
-            EV << "Ip2Nic::fromIpUe - UE is not attached to any serving node. Delete packet." << endl;
-            delete datagram;
-        }
-        else
-            toStackUe(datagram);
+        throw cRuntimeError("Message received on wrong gate %s", msg->getArrivalGate()->getFullName());
     }
+}
+
+void Ip2Nic::releaseUe(MacNodeId ueId)
+{
+    Enter_Method_Silent();
+    EV << NOW << " Ip2Nic::releaseUe - releasing context for node " << ueId
+       << " (dropping its future DL/UL traffic)" << endl;
+    releasedUes_.insert(ueId);
+    // Nothing to purge here: the teardown that follows notifies this module bearer by
+    // bearer (see bearerReleased()), so the peer's next packet -- once resumeUe() lets
+    // it through again -- re-establishes on its own.
+}
+
+void Ip2Nic::resumeUe(MacNodeId ueId)
+{
+    Enter_Method_Silent();
+    EV << NOW << " Ip2Nic::resumeUe - resuming traffic for node " << ueId
+       << " (RRC re-establishment complete)" << endl;
+    releasedUes_.erase(ueId);
+}
+
+void Ip2Nic::setServingNodeIds(MacNodeId servingNodeId, MacNodeId nrServingNodeId)
+{
+    Enter_Method_Silent("setServingNodeIds");
+    lteServingNodeId_ = servingNodeId;
+    nrServingNodeId_ = nrServingNodeId;
+}
+
+void Ip2Nic::getOwnStackAvailability(bool& hasLte, bool& hasNr)
+{
+    ASSERT(nodeType_ == UE);
+    // this UE's own attachment, as RRC pushed it -- current as of handover start,
+    // ahead of the Binder (see BearerManagement::pushServingNodeIds())
+    hasLte = (lteServingNodeId_ != NODEID_NONE);
+    hasNr = (nrServingNodeId_ != NODEID_NONE);
+}
+
+void Ip2Nic::getUeStackAvailability(const SessionTag *session, bool& hasLte, bool& hasNr)
+{
+    ASSERT(nodeType_ == NODEB);
+    hasLte = (binder_->getServingNodeOrSelf(session->getLteNodeId()) != NODEID_NONE);
+    hasNr = (binder_->getServingNodeOrSelf(session->getNrNodeId()) != NODEID_NONE);
+}
+
+MacNodeId Ip2Nic::ueSourceNodeId()
+{
+    ASSERT(nodeType_ == UE);
+    if (!isNr_)
+        return nodeId_;    // single-stack LTE NIC
+    if (dualConnectivityEnabled_)
+        return anchorId_;
+    return nrServingNodeId_ != NODEID_NONE ? nrNodeId_ : nodeId_;
 }
 
 void Ip2Nic::toStackUe(Packet *pkt)
 {
-    auto ipHeader = pkt->peekAtFront<Ipv4Header>();
-    auto srcAddr = ipHeader->getSrcAddress();
-    auto destAddr = ipHeader->getDestAddress();
-    short int tos = ipHeader->getTypeOfService();
+    EV << "Ip2Nic::fromIpUe - message from IP layer: send to stack: " << pkt->str() << std::endl;
+    // the addresses of an IP session's datagram; the payload of another session has none
+    L3Address srcAddr, destAddr;
+    short int tos = 0;
+    if (isIpSessionType(sessionType_)) {
+        auto ipFields = pkt->getTag<IpHeaderFieldsTag>();
+        srcAddr = ipFields->getSrcAddress();
+        destAddr = ipFields->getDestAddress();
+        tos = ipFields->getTos();
+    }
 
-    // TODO: Add support for IPv6 (=> see L3Tools.cc of INET)
+    // An Ethernet frame enters the session without its FCS (TS 23.501 5.6.10.2: the UE
+    // strips it on the uplink), after the QoS rules have seen the full frame
+    if (sessionType_ == ETHERNET)
+        pkt->removeAtBack<EthernetFcs>(ETHER_FCS_BYTES);
 
-    auto ipFlowInd = pkt->addTagIfAbsent<IpFlowInd>();
-    ipFlowInd->setSrcAddr(srcAddr);
-    ipFlowInd->setDstAddr(destAddr);
-    ipFlowInd->setTypeOfService(tos);
-    printControlInfo(pkt);
+    // Drop UL packets if this UE released its link to the serving node after RLF.
+    if (!releasedUes_.empty()) {
+        if (releasedUes_.count(binder_->getServingNodeOrSelf(nodeId_)) ||
+            (nrNodeId_ != NODEID_NONE && releasedUes_.count(binder_->getServingNodeOrSelf(nrNodeId_)))) {
+            EV << "Ip2Nic::toStackUe - link released (RLF); dropping UL packet" << endl;
+            delete pkt;
+            return;
+        }
+    }
 
-    // mark packet for using NR
-    bool useNR;
-    if (!markPacket(srcAddr, destAddr, tos, useNR)) {
-        EV << "Ip2Nic::toStackUe - UE is not attached to any serving node. Delete packet." << endl;
+    bool hasLte, hasNr;
+    getOwnStackAvailability(hasLte, hasNr);
+    if (!hasLte && !hasNr) {
+        EV << "Ip2Nic::toStackUe - this UE is attached to no serving node; dropping UL packet" << endl;
         delete pkt;
         return;
     }
 
-    // Set useNR on the packet control info
-    pkt->addTagIfAbsent<TechnologyReq>()->setUseNR(useNR);
+    attachFlowControlInfo(pkt, srcAddr, destAddr, tos);
 
-    //** Send datagram to LTE stack or LteIp peer **
+    // With SDAP, it maps the QoS flow onto a DRB itself -- except for flows of the
+    // D2D machinery, which stay this module's: their bearers are peer-keyed and
+    // outside the QoS-flow architecture (3GPP sidelink has its own SL-SDAP over
+    // PC5, not modeled), so SDAP passes their packets through untouched in both
+    // directions and their bearer assignment lives here in either case. That
+    // includes a D2D-capable pair's flow while in infrastructure mode: the mode
+    // switch tears down and re-establishes within the D2D machinery, so ownership
+    // must not change with the mode.
+    auto lteInfo = pkt->getTag<FlowControlInfo>();
+    bool d2dFlow = lteInfo->getD2dTxPeerId() != NODEID_NONE || lteInfo->getD2dRxPeerId() != NODEID_NONE
+            || lteInfo->getD2dGroupId() != NODEID_NONE;
+    if (!hasSdap_ || d2dFlow)
+        assignBearer(pkt, srcAddr, destAddr, tos);
+
+    // Send datagram to LTE stack or LteIp peer
     send(pkt, stackGateOut_);
 }
 
-void Ip2Nic::prepareForIpv4(Packet *datagram, const Protocol *protocol) {
+void Ip2Nic::prepareForIp(Packet *datagram, const Protocol *protocol) {
     // add DispatchProtocolRequest so that the packet is handled by the specified protocol
     datagram->addTagIfAbsent<DispatchProtocolReq>()->setProtocol(protocol);
     datagram->addTagIfAbsent<PacketProtocolTag>()->setProtocol(protocol);
@@ -246,376 +236,242 @@ void Ip2Nic::prepareForIpv4(Packet *datagram, const Protocol *protocol) {
 
 void Ip2Nic::toIpUe(Packet *pkt)
 {
-    auto ipHeader = pkt->peekAtFront<Ipv4Header>();
-    auto networkProtocolInd = pkt->addTagIfAbsent<NetworkProtocolInd>();
-    networkProtocolInd->setProtocol(&Protocol::ipv4);
-    networkProtocolInd->setNetworkProtocolHeader(ipHeader);
-    prepareForIpv4(pkt);
+    // an Ethernet frame leaves the session with its FCS rebuilt, declared correct
+    if (sessionType_ == ETHERNET)
+        insertDeclaredEthernetFcs(pkt);
+
+    // the protocol the session's payload is of: on an IP session the IP version from
+    // the datagram itself, as on a real IPv4v6 session
+    prepareForIp(pkt, &sessionPayloadProtocol(sessionType_, pkt));
     EV << "Ip2Nic::toIpUe - message from stack: send to IP layer" << endl;
     send(pkt, ipGateOut_);
 }
 
-void Ip2Nic::fromIpBs(Packet *pkt)
-{
-    EV << "Ip2Nic::fromIpBs - message from IP layer: send to stack" << endl;
-    // Remove control info from IP datagram
-    pkt->removeTagIfPresent<SocketInd>();
-    removeAllSimu5GTags(pkt);
-
-    // Remove InterfaceReq Tag (we already are on an interface now)
-    pkt->removeTagIfPresent<InterfaceReq>();
-
-    // TODO: Add support for IPv6
-    auto ipHeader = pkt->peekAtFront<Ipv4Header>();
-    const Ipv4Address& destAddr = ipHeader->getDestAddress();
-
-    // handle "forwarding" of packets during handover
-    MacNodeId destId = binder_->getMacNodeId(destAddr);
-    if (hoForwarding_.find(destId) != hoForwarding_.end()) {
-        // data packet must be forwarded (via X2) to another eNB
-        MacNodeId targetEnb = hoForwarding_.at(destId);
-        sendTunneledPacketOnHandover(pkt, targetEnb);
-        return;
-    }
-
-    // handle incoming packets destined to UEs that are completing handover
-    if (hoHolding_.find(destId) != hoHolding_.end()) {
-        // hold packets until handover is complete
-        if (hoFromIp_.find(destId) == hoFromIp_.end()) {
-            IpDatagramQueue queue;
-            hoFromIp_[destId] = queue;
-        }
-
-        hoFromIp_[destId].push_back(pkt);
-        return;
-    }
-
-    toStackBs(pkt);
-}
-
 void Ip2Nic::toIpBs(Packet *pkt)
 {
-    auto ipHeader = pkt->peekAtFront<Ipv4Header>();
-    auto networkProtocolInd = pkt->addTagIfAbsent<NetworkProtocolInd>();
-    networkProtocolInd->setProtocol(&Protocol::ipv4);
-    networkProtocolInd->setNetworkProtocolHeader(ipHeader);
-    prepareForIpv4(pkt, &LteProtocol::ipv4uu);
-    EV << "Ip2Nic::toIpBs - message from stack: send to IP layer" << endl;
+    // The datagram goes to the node's tunnel entry (TrafficFlowFilter), which is
+    // wired to the NIC directly: a base station does not IP-route user-plane traffic.
+    // The payload of a non-IP session comes up from SDAP as the protocol its bearer's
+    // session implies (see NrSdap::getUpperProtocol()); anything else is an IP datagram.
+    auto protocolTag = pkt->findTag<PacketProtocolTag>();
+    if (protocolTag == nullptr || !isNonIpSessionPayload(protocolTag->getProtocol()))
+        pkt->addTagIfAbsent<PacketProtocolTag>()->setProtocol(&ipProtocolOf(pkt));
+    EV << "Ip2Nic::toIpBs - message from stack: send to the tunnel entry" << endl;
     send(pkt, ipGateOut_);
 }
 
 void Ip2Nic::toStackBs(Packet *pkt)
 {
-    EV << "Ip2Nic::toStackBs - packet is forwarded to stack" << endl;
-    auto ipHeader = pkt->peekAtFront<Ipv4Header>();
-    auto srcAddr = ipHeader->getSrcAddress();
-    auto destAddr = ipHeader->getDestAddress();
-    short int tos = ipHeader->getTypeOfService();
+    EV << "Ip2Nic::toStackBs - message from IP layer: send to stack" << endl;
+    removeAllSimu5GTags(pkt);
 
-    // prepare flow info for NIC
-    auto ipFlowInd = pkt->addTagIfAbsent<IpFlowInd>();
-    ipFlowInd->setSrcAddr(srcAddr);
-    ipFlowInd->setDstAddr(destAddr);
-    ipFlowInd->setTypeOfService(tos);
+    // the UE the packet travels to: the one of its session
+    auto session = pkt->getTag<SessionTag>();
 
-    // mark packet for using NR
-    bool useNR;
-    if (!markPacket(srcAddr, destAddr, tos, useNR)) {
-        EV << "Ip2Nic::toStackBs - UE is not attached to any serving node. Delete packet." << endl;
+    // the addresses of an IP session's datagram; the payload of another session has none
+    L3Address srcAddr, destAddr;
+    short int tos = 0;
+    if (isIpSessionType(session->getSessionType())) {
+        auto ipFields = pkt->getTag<IpHeaderFieldsTag>();
+        srcAddr = ipFields->getSrcAddress();
+        destAddr = ipFields->getDestAddress();
+        tos = ipFields->getTos();
+    }
+
+    // Drop DL packets destined to a UE whose context was released after RLF
+    // (UE Context Release: discard rather than push at a torn-down bearer).
+    if (!releasedUes_.empty()) {
+        if (releasedUes_.count(session->getLteNodeId()) || releasedUes_.count(session->getNrNodeId())) {
+            EV << "Ip2Nic::toStackBs - UE context released (RLF); dropping DL packet for " << destAddr << endl;
+            delete pkt;
+            return;
+        }
+    }
+
+    bool hasLte, hasNr;
+    getUeStackAvailability(session.get(), hasLte, hasNr);
+    if (!hasLte && !hasNr) {
+        EV << "Ip2Nic::toStackBs - the destination UE is attached to no serving node; dropping DL packet" << endl;
         delete pkt;
-    }
-    else {
-        // Set useNR on the packet control info
-        pkt->addTagIfAbsent<TechnologyReq>()->setUseNR(useNR);
-        printControlInfo(pkt);
-        send(pkt, stackGateOut_);
-    }
-}
-
-void Ip2Nic::printControlInfo(Packet *pkt)
-{
-    EV << "Src IP : " << pkt->getTag<IpFlowInd>()->getSrcAddr() << endl;
-    EV << "Dst IP : " << pkt->getTag<IpFlowInd>()->getDstAddr() << endl;
-    EV << "ToS : " << pkt->getTag<IpFlowInd>()->getTypeOfService() << endl;
-}
-
-void Ip2Nic::registerInterface()
-{
-    IInterfaceTable *ift = getModuleFromPar<IInterfaceTable>(par("interfaceTableModule"), this);
-    if (!ift)
         return;
-
-    networkIf = getContainingNicModule(this);
-    networkIf->setInterfaceName(par("interfaceName").stdstringValue().c_str());
-    // TODO: configure MTE size from NED
-    networkIf->setMtu(1500);
-    // Disable broadcast (not supported in cellular NIC), enable multicast
-    networkIf->setBroadcast(false);
-    networkIf->setMulticast(true);
-    networkIf->setLoopback(false);
-
-    // generate a link-layer address to be used as interface token for IPv6
-    InterfaceToken token(0, getSimulation()->getUniqueNumber(), 64);
-    networkIf->setInterfaceToken(token);
-
-    // capabilities
-    networkIf->setMulticast(true);
-    networkIf->setPointToPoint(true);
-}
-
-void Ip2Nic::registerMulticastGroups()
-{
-    // get all the multicast addresses where the node is enrolled
-    IInterfaceTable *ift = getModuleFromPar<IInterfaceTable>(par("interfaceTableModule"), this);
-    NetworkInterface *iface = ift->findInterfaceByName(par("interfaceName").stdstringValue().c_str());
-    unsigned int numOfAddresses = iface->getProtocolData<Ipv4InterfaceData>()->getNumOfJoinedMulticastGroups();
-
-    for (unsigned int i = 0; i < numOfAddresses; ++i) {
-        Ipv4Address addr = iface->getProtocolData<Ipv4InterfaceData>()->getJoinedMulticastGroup(i);
-        MacNodeId multicastDestId = binder_->getOrAssignDestIdForMulticastAddress(addr);
-        // register in the LTE and also the NR stack, if any
-        binder_->joinMulticastGroup(nodeId_, multicastDestId);
-        if (nrNodeId_ != NODEID_NONE)
-            binder_->joinMulticastGroup(nrNodeId_, multicastDestId);
-    }
-}
-
-bool Ip2Nic::markPacket(inet::Ipv4Address srcAddr, inet::Ipv4Address dstAddr, uint16_t typeOfService, bool& useNR)
-{
-    // In the current version, the Ip2Nic module of the master eNB (the UE) selects which path
-    // to follow based on the Type of Service (TOS) field:
-    // - use master eNB if tos < 10
-    // - use secondary gNB if 10 <= tos < 20
-    // - use split bearer if tos >= 20
-    //
-    // To change the policy, change the implementation of the Ip2Nic::markPacket() function
-    //
-    // TODO use a better policy
-    // TODO make it configurable from INI or XML?
-
-    if (nodeType_ == NODEB) {
-        MacNodeId ueId = binder_->getMacNodeId(dstAddr);
-        MacNodeId nrUeId = binder_->getNrMacNodeId(dstAddr);
-        bool ueLteStack = (binder_->getNextHop(ueId) != NODEID_NONE);
-        bool ueNrStack = (binder_->getNextHop(nrUeId) != NODEID_NONE);
-
-        if (dualConnectivityEnabled_ && ueLteStack && ueNrStack && typeOfService >= 20) { // use split bearer TODO fix threshold
-            // even packets go through the LTE eNodeB
-            // odd packets go through the gNodeB
-
-            int sentPackets;
-            if ((sentPackets = sbTable_->find_entry(srcAddr.getInt(), dstAddr.getInt(), typeOfService)) < 0)
-                sentPackets = sbTable_->create_entry(srcAddr.getInt(), dstAddr.getInt(), typeOfService);
-
-            if (sentPackets % 2 == 0)
-                useNR = false;
-            else
-                useNR = true;
-        }
-        else {
-            if (ueLteStack && ueNrStack) {
-                if (typeOfService >= 10)                                                     // use secondary cell group bearer TODO fix threshold
-                    useNR = true;
-                else                                                  // use master cell group bearer
-                    useNR = false;
-            }
-            else if (ueLteStack)
-                useNR = false;
-            else if (ueNrStack)
-                useNR = true;
-            else
-                return false;
-        }
     }
 
-    if (nodeType_ == UE) {
-        bool ueLteStack = (binder_->getNextHop(nodeId_) != NODEID_NONE);
-        bool ueNrStack = (binder_->getNextHop(nrNodeId_) != NODEID_NONE);
-        if (dualConnectivityEnabled_ && ueLteStack && ueNrStack && typeOfService >= 20) { // use split bearer TODO fix threshold
-            int sentPackets;
-            if ((sentPackets = sbTable_->find_entry(srcAddr.getInt(), dstAddr.getInt(), typeOfService)) < 0)
-                sentPackets = sbTable_->create_entry(srcAddr.getInt(), dstAddr.getInt(), typeOfService);
+    attachFlowControlInfo(pkt, srcAddr, destAddr, tos);
+    if (!hasSdap_)   // with SDAP, it maps the QoS flow onto a DRB itself
+        assignBearer(pkt, srcAddr, destAddr, tos);
 
-            if (sentPackets % 2 == 0)
-                useNR = false;
-            else
-                useNR = true;
+    // node-local: it does not travel over the air
+    pkt->removeTag<SessionTag>();
+    send(pkt, stackGateOut_);
+}
+
+void Ip2Nic::configureFlowBinding(const FlowBindingKey& key, DrbKey bearer)
+{
+    Enter_Method_Silent("configureFlowBinding()");
+    EV << "Ip2Nic::configureFlowBinding - flow " << key.srcAddr << " -> " << key.dstAddr
+       << " (ToS=" << key.typeOfService << ") is carried by " << bearer << endl;
+    flowBindings_.emplace(key, bearer);  // no-op if the flow is already bound
+}
+
+void Ip2Nic::releaseFlowBindings(DrbKey bearer)
+{
+    Enter_Method_Silent("releaseFlowBindings()");
+    for (auto it = flowBindings_.begin(); it != flowBindings_.end(); ) {
+        if (it->second == bearer) {
+            EV << "Ip2Nic::releaseFlowBindings - flow " << it->first.srcAddr << " -> "
+               << it->first.dstAddr << " (ToS=" << it->first.typeOfService << ") unbound from " << bearer << endl;
+            it = flowBindings_.erase(it);
         }
-        else {
-            if (servingNodeId_ == NODEID_NONE && nrServingNodeId_ != NODEID_NONE)
-                useNR = true;
-            else if (servingNodeId_ != NODEID_NONE && nrServingNodeId_ == NODEID_NONE)
-                useNR = false;
-            else {
-                // both != 0
-                if (typeOfService >= 10)                                                     // use secondary cell group bearer TODO fix threshold
-                    useNR = true;
-                else                                                       // use master cell group bearer
-                    useNR = false;
-            }
-        }
-    }
-    return true;
-}
-
-void Ip2Nic::triggerHandoverSource(MacNodeId ueId, MacNodeId targetEnb)
-{
-    EV << NOW << " Ip2Nic::triggerHandoverSource - start tunneling of packets destined to " << ueId << " towards eNB " << targetEnb << endl;
-
-    hoForwarding_[ueId] = targetEnb;
-
-    if (!hoManager_)
-        hoManager_.reference(this, "handoverManagerModule", true);
-
-    if (targetEnb != NODEID_NONE)
-        hoManager_->sendHandoverCommand(ueId, targetEnb, true);
-}
-
-void Ip2Nic::triggerHandoverTarget(MacNodeId ueId, MacNodeId sourceEnb)
-{
-    EV << NOW << " Ip2Nic::triggerHandoverTarget - start holding packets destined to " << ueId << endl;
-
-    // reception of handover command from X2
-    hoHolding_.insert(ueId);
-}
-
-void Ip2Nic::sendTunneledPacketOnHandover(Packet *datagram, MacNodeId targetEnb)
-{
-    EV << "Ip2Nic::sendTunneledPacketOnHandover - destination is handing over to eNB " << targetEnb << ". Forward packet via X2." << endl;
-    if (!hoManager_)
-        hoManager_.reference(this, "handoverManagerModule", true);
-    hoManager_->forwardDataToTargetEnb(datagram, targetEnb);
-}
-
-void Ip2Nic::receiveTunneledPacketOnHandover(Packet *datagram, MacNodeId sourceEnb)
-{
-    EV << "Ip2Nic::receiveTunneledPacketOnHandover - received packet via X2 from " << sourceEnb << endl;
-    const auto& hdr = datagram->peekAtFront<Ipv4Header>();
-    const Ipv4Address& destAddr = hdr->getDestAddress();
-    MacNodeId destId = binder_->getMacNodeId(destAddr);
-    if (hoFromX2_.find(destId) == hoFromX2_.end()) {
-        IpDatagramQueue queue;
-        hoFromX2_[destId] = queue;
-    }
-
-    hoFromX2_[destId].push_back(datagram);
-}
-
-void Ip2Nic::signalHandoverCompleteSource(MacNodeId ueId, MacNodeId targetEnb)
-{
-    EV << NOW << " Ip2Nic::signalHandoverCompleteSource - handover of UE " << ueId << " to eNB " << targetEnb << " completed!" << endl;
-    hoForwarding_.erase(ueId);
-}
-
-void Ip2Nic::signalHandoverCompleteTarget(MacNodeId ueId, MacNodeId sourceEnb)
-{
-    Enter_Method("signalHandoverCompleteTarget");
-
-    // signal the event to the source eNB
-    if (!hoManager_)
-        hoManager_.reference(this, "handoverManagerModule", true);
-    hoManager_->sendHandoverCommand(ueId, sourceEnb, false);
-
-    // send down buffered packets in the following order:
-    // 1) packets received from X2
-    // 2) packets received from IP
-
-    if (hoFromX2_.find(ueId) != hoFromX2_.end()) {
-        IpDatagramQueue& queue = hoFromX2_[ueId];
-        while (!queue.empty()) {
-            Packet *pkt = queue.front();
-            queue.pop_front();
-
-            // send pkt down
-            take(pkt);
-            pkt->trim();
-            toStackBs(pkt);
-        }
-    }
-
-    if (hoFromIp_.find(ueId) != hoFromIp_.end()) {
-        IpDatagramQueue& queue = hoFromIp_[ueId];
-        while (!queue.empty()) {
-            Packet *pkt = queue.front();
-            queue.pop_front();
-
-            // send pkt down
-            take(pkt);
-            toStackBs(pkt);
-        }
-    }
-
-    hoHolding_.erase(ueId);
-}
-
-void Ip2Nic::triggerHandoverUe(MacNodeId newMasterId, bool isNr)
-{
-    EV << NOW << " Ip2Nic::triggerHandoverUe - start holding packets" << endl;
-
-    if (newMasterId != NODEID_NONE) {
-        ueHold_ = true;
-        if (isNr)
-            nrServingNodeId_ = newMasterId;
         else
-            servingNodeId_ = newMasterId;
+            ++it;
+    }
+}
+
+MacNodeId Ip2Nic::getNextHopNodeId(const L3Address& destAddr, MacNodeId sourceId)
+{
+    ASSERT(nodeType_ == UE);
+    // No D2D: the packet goes to the serving node; the UE is subject to handovers, so
+    // the master may change. For LTE that node is nodeId_'s master; for NR it is the
+    // master of the (technology-selected) source node passed in.
+    if (!isNr_)
+        return binder_->getServingNodeOrSelf(nodeId_);
+    return binder_->getServingNodeOrSelf(sourceId);
+}
+
+MacNodeId Ip2Nic::getDownlinkNextHopNodeId(const SessionTag *session)
+{
+    ASSERT(nodeType_ == NODEB);
+    MacNodeId ueId = session->getLteNodeId();
+    MacNodeId nrUeId = session->getNrNodeId();
+
+    // Resolve the UE by the id this node addresses it with. Under dual connectivity
+    // that is the anchor cell group's id -- the id space of this node's own
+    // technology -- whatever leg later carries the PDU. Outside dual connectivity it is
+    // the id of the stack the UE is attached with (at most one).
+    MacNodeId destId;
+    if (dualConnectivityEnabled_) {
+        destId = anchorNr_ ? nrUeId : ueId;
     }
     else {
-        if (isNr)
-            nrServingNodeId_ = NODEID_NONE;
+        MacNodeId nrId = isNr_ ? nrUeId : NODEID_NONE;
+        bool nrAttached = nrId != NODEID_NONE && binder_->getServingNodeOrSelf(nrId) != NODEID_NONE;
+        destId = nrAttached ? nrId : ueId;
+    }
+
+    // master of this UE (myself)
+    MacNodeId master = binder_->getServingNodeOrSelf(destId);
+    if (master != nodeId_) {
+        destId = master;
+    }
+    else {
+        // for dual connectivity
+        master = binder_->getMasterNodeOrSelf(master);
+        if (master != nodeId_) {
+            destId = master;
+        }
+    }
+    // else UE is directly attached
+    return destId;
+}
+
+void Ip2Nic::attachFlowControlInfo(inet::Packet *pkt, const L3Address& srcAddr, const L3Address& destAddr, uint16_t typeOfService)
+{
+    // --- Common preamble ---
+    auto lteInfo = pkt->addTagIfAbsent<FlowControlInfo>();
+
+    // direction of transmitted packets depends on node type
+    Direction dir = (nodeType_ == UE) ? UL : DL;
+    lteInfo->setDirection(dir);
+
+    bool isEnb = (dir == DL);
+
+    MacNodeId localNodeId = isEnb ? nodeId_ : ueSourceNodeId();
+
+    if (isEnb || !isNr_)
+        EV << "Received packet from data port, src= " << srcAddr << " dest=" << destAddr << " ToS=" << typeOfService << endl;
+
+    // D2D-aware subclasses set the multicast group, peer IDs and the actual
+    // flow direction here; no-op otherwise
+    classifyConnection(pkt, lteInfo.get(), destAddr, localNodeId, isEnb);
+
+    assignEndpointIds(pkt, lteInfo.get(), destAddr, isEnb);
+}
+
+void Ip2Nic::assignBearer(inet::Packet *pkt, const L3Address& srcAddr, const L3Address& destAddr, uint16_t typeOfService)
+{
+    auto lteInfo = pkt->getTagForUpdate<FlowControlInfo>();
+
+    // TODO: Since IP addresses can change when we add and remove nodes, maybe node IDs should be used instead of them
+    FlowBindingKey key{srcAddr, destAddr, typeOfService, bindingDirection(lteInfo.get())};
+    auto it = flowBindings_.find(key);
+    // A flow is bound exactly while a bearer carries it: an unbound one is either new,
+    // or its bearer was torn down (at a handover, say), which unbinds it.
+    DrbId drbId = (it != flowBindings_.end()) ? it->second.getDrbId()
+                                              : establishBearerOnDemand(key, lteInfo.get(), pkt);
+    lteInfo->setDrbId(drbId);
+
+    EV << "Ip2Nic::assignBearer - flow " << srcAddr << " -> " << destAddr
+       << " (ToS=" << typeOfService << ") is carried by DRB " << drbId << endl;
+}
+
+void Ip2Nic::assignEndpointIds(inet::Packet *pkt, FlowControlInfo *lteInfo, const L3Address& destAddr, bool isEnb)
+{
+    if (isNr_) {
+        // For PDCP entity dispatch, always use technology-neutral (LTE/master-leg) IDs.
+        // Under dual connectivity the two stacks are the legs of one bearer, and which leg
+        // carries a PDU is decided per PDU by the bearer's splitter (see DcPdcpLegSplitter).
+        if (isEnb) {
+            lteInfo->setSourceId(nodeId_);
+            if (lteInfo->getD2dGroupId() != NODEID_NONE)
+                lteInfo->setDestId(nodeId_);
+            else
+                lteInfo->setDestId(getDownlinkNextHopNodeId(pkt->getTag<SessionTag>().get()));
+        }
+        else {
+            // UE: the anchor stack's UE ID when DC is enabled (both legs share one PDCP
+            // entity, keyed by it), else the attached stack's ID (entity was created with it)
+            MacNodeId ueSourceId = ueSourceNodeId();
+            lteInfo->setSourceId(ueSourceId);
+            if (lteInfo->getD2dGroupId() != NODEID_NONE)
+                lteInfo->setDestId(nodeId_);
+            else
+                lteInfo->setDestId(getNextHopNodeId(destAddr, ueSourceId));
+        }
+    }
+    else {
+        // This NIC has no NR leg, so there is no NR id to pick; every NR-capable NIC
+        // takes the branch above, a dual-connectivity master eNB included (it sets
+        // isNr from the ini).
+        lteInfo->setSourceId(nodeId_);
+        if (lteInfo->getD2dGroupId() != NODEID_NONE)  // destId is meaningless for multicast D2D (we use the id of the source for statistic purposes at lower levels)
+            lteInfo->setDestId(nodeId_);
+        else if (isEnb)
+            lteInfo->setDestId(getDownlinkNextHopNodeId(pkt->getTag<SessionTag>().get()));
         else
-            servingNodeId_ = NODEID_NONE;
+            lteInfo->setDestId(getNextHopNodeId(destAddr, lteInfo->getSourceId()));
     }
 }
 
-void Ip2Nic::signalHandoverCompleteUe(bool isNr)
+
+DrbId Ip2Nic::establishBearerOnDemand(const FlowBindingKey& key, FlowControlInfo *lteInfo, inet::Packet *pkt)
 {
-    Enter_Method("signalHandoverCompleteUe");
+    if (!establishBearersOnDemand_)
+        throw cRuntimeError("Ip2Nic: no established bearer for flow %s -> %s (ToS=%d), and on-demand bearer establishment is disabled",
+                key.srcAddr.str().c_str(), key.dstAddr.str().c_str(), (int)key.typeOfService);
 
-    if ((!isNr && servingNodeId_ != NODEID_NONE) || (isNr && nrServingNodeId_ != NODEID_NONE)) {
-        // send held packets
-        while (!ueHoldFromIp_.empty()) {
-            auto pkt = ueHoldFromIp_.front();
-            ueHoldFromIp_.pop_front();
+    FlowId flow = lteInfo->toFlowId();
+    flow.drbId = DRBID_NONE;   // a new bearer, whose id the establishment assigns
 
-            // send pkt down
-            take(pkt);
-            toStackUe(pkt);
-        }
-        ueHold_ = false;
-    }
-}
-
-Ip2Nic::~Ip2Nic()
-{
-    for (auto &[macNodeId, ipDatagramQueue] : hoFromX2_) {
-        while (!ipDatagramQueue.empty()) {
-            Packet *pkt = ipDatagramQueue.front();
-            ipDatagramQueue.pop_front();
-            delete pkt;
-        }
-    }
-
-    for (auto &[macNodeId, ipDatagramQueue] : hoFromIp_) {
-        while (!ipDatagramQueue.empty()) {
-            Packet *pkt = ipDatagramQueue.front();
-            ipDatagramQueue.pop_front();
-            delete pkt;
-        }
-    }
-
-    if (dualConnectivityEnabled_)
-        delete sbTable_;
-}
-
-void Ip2Nic::finish()
-{
-    if (getSimulation()->getSimulationStage() != CTX_FINISH) {
-        // do this only at deletion of the module during the simulation
-        if (nodeId_ != NODEID_NONE)
-            binder_->unregisterNode(nodeId_);
-        if (nrNodeId_ != NODEID_NONE)
-            binder_->unregisterNode(nrNodeId_);
-    }
+    // The flow key travels with the request: RRC binds the flow to the bearer at both
+    // endpoints (see configureFlowBinding), so this node's own binding and the peer's
+    // mirrored one are installed by the same establishment. The packet is what the
+    // bearer's properties are authored from: the bearer definition of its session it
+    // matches. A downlink packet at a base station names its session (the tunnel it
+    // arrived on); on the UE, session 1 (msession placeholder, until the UE knows its
+    // sessions).
+    auto sessionTag = pkt->findTag<SessionTag>();
+    SessionId session = sessionTag != nullptr ? sessionTag->getSessionId() : SessionId(1);
+    return connectionControl_->establishBearer(flow, session, key, pkt);
 }
 
 } //namespace

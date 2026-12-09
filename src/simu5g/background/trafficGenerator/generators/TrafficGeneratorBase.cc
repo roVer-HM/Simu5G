@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -111,6 +112,15 @@ void TrafficGeneratorBase::initialize(int stage)
         // register to get a notification when positions change
         getParentModule()->subscribe(inet::IMobility::mobilityStateChangedSignal, this);
         positionUpdated_ = true;
+
+        WATCH(bufferedBytes_[DL]);
+        WATCH(bufferedBytes_[UL]);
+        WATCH(bufferedBytesRtx_[DL]);
+        WATCH(bufferedBytesRtx_[UL]);
+        WATCH(pos_);
+        WATCH(positionUpdated_);
+        WATCH(cqi_[DL]);
+        WATCH(cqi_[UL]);
     }
 }
 
@@ -152,7 +162,7 @@ void TrafficGeneratorBase::handleMessage(cMessage *msg)
         }
         else if (!strcmp(msg->getName(), "rtxNotification")) {
             RtxNotification *rtxNotification = check_and_cast<RtxNotification *>(msg);
-            Direction dir = (Direction)rtxNotification->getDirection();
+            Direction dir = rtxNotification->getDirection();
             bufferedBytesRtx_[dir] += rtxNotification->getBytes();
             if (rtxNotification->getBytes() == bufferedBytesRtx_[dir]) {
                 // the UE has become active, signal to the manager

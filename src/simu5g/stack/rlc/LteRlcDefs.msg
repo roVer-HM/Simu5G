@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -15,7 +16,34 @@ cplusplus {{
 #include "simu5g/common/LteControlInfo.h"
 }}
 
+cplusplus {{
+#include <vector>
+#include <cstdint>
+
+namespace simu5g {
+
+// Information for a NACK in a STATUS PDU, including optional byte segments and ranges.
+struct NackInfo {
+    uint32_t sn;
+    uint32_t soStart = 0;
+    uint32_t soEnd = 0;
+    uint32_t nackRange = 1; // Number of consecutive missing SNs
+    bool isSegment = false; // True if it's a specific byte segment NACK
+};
+
+// Compiled data for constructing a STATUS PDU.
+struct StatusPduData {
+    uint32_t ackSn;
+    std::vector<NackInfo> nacks;
+};
+
+} // namespace simu5g
+}}
+
 namespace simu5g;
+
+struct NackInfo { @existingClass; }
+struct StatusPduData { @existingClass; }
 
 //
 // LTE RLC AM Types
@@ -27,12 +55,6 @@ enum LteAmType
     // ****** control packets ********
     // ACK
     ACK     = 1;
-    // Move Receiver Window
-    MRW     = 2;
-    // Move Receiver Window ACK
-    MRW_ACK = 3;
-    // BITMAP
-    // BITMAP = 4;
 };
 
 //
@@ -100,21 +122,9 @@ struct RlcWindowDesc
     unsigned int windowSize_ = 0;
 };
 
-//
-// Move Receiver Window command descriptor
-//
-struct MrwDesc
-{
-    //! MRW current Sequence Number
-    unsigned int mrwSeqNum_ = 0;
-    //! Last MRW Sequence Number
-    unsigned int lastMrw_ = 0;
-};
-
 enum RlcAmTimerType
 {
     PDU_T = 0;
-    MRW_T = 1;
     BUFFER_T = 2;
     BUFFERSTATUS_T = 3;
 };

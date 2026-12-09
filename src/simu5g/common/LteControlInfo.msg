@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -14,7 +15,12 @@ import inet.common.TagBase;
 import inet.common.geometry.Geometry; // for Coord
 import inet.common.Units;
 import simu5g.common.LteCommon;
+import simu5g.common.LteCommonEnum;
 import simu5g.stack.mac.amc.UserTxParams;
+
+cplusplus {{
+#include "simu5g/common/LteCommon.h"   // for FlowId, BearerRequest
+}}
 
 namespace simu5g;
 
@@ -49,7 +55,7 @@ namespace simu5g;
 class LteControlInfo extends inet::TagBase {
     MacNodeId sourceId = NODEID_NONE;                    // Source MacNodeId
     MacNodeId destId = NODEID_NONE;                      // Destination MacNodeId
-    unsigned short direction enum(Direction);            // Traffic Direction (UL, DL, D2D)
+    Direction direction = DL;                            // Traffic Direction (UL, DL, D2D)
     MacNodeId d2dTxPeerId = NODEID_NONE;
     MacNodeId d2dRxPeerId = NODEID_NONE;
 }
@@ -59,15 +65,40 @@ class LteControlInfo extends inet::TagBase {
 // @brief Contains flow information in layers above the MAC
 //
 class FlowControlInfo extends LteControlInfo {
-    uint16 lcid = 0;                                     //  Logical Channel Identifier
-    MacNodeId multicastGroupId = NODEID_NONE;            // Identifier for a multicast group (it is in range [0:[2^28)-1] ) -- TODO probably should not be needed
-
-    unsigned short traffic enum(LteTrafficClass) = 0;       // Lte Traffic Type; analogous to LCG IDs (Logical Channel Group Identifiers) in LTE/NR
-    unsigned short rlcType enum(LteRlcType) = 0;            // RLC Traffic Type
+    DrbId drbId;                                         // DRB (Data Radio Bearer) identifier
+    MacNodeId d2dGroupId = NODEID_NONE;                  // D2D groupcast destination: the Binder's id for the multicast IP address; NODEID_NONE = not a groupcast flow
 }
 
-cplusplus (FlowControlInfo::setLcid) {{
-    ASSERT(lcid <= 63);
+cplusplus (FlowControlInfo::setDrbId) {{
+    ASSERT(num(drbId) <= MAX_DRB_ID);
+}}
+
+cplusplus(FlowControlInfo) {{
+    // Build a tag from a FlowId. The tag carries identity only -- bearer configuration
+    // (BearerRequest) is a separate, explicit argument at establishment time, never tag state.
+    static FlowControlInfo fromFlowId(const FlowId& flow) {
+        FlowControlInfo info;
+        info.setSourceId(flow.sourceId);
+        info.setDestId(flow.destId);
+        info.setDirection(flow.direction);
+        info.setD2dTxPeerId(flow.d2dTxPeerId);
+        info.setD2dRxPeerId(flow.d2dRxPeerId);
+        info.setDrbId(flow.drbId);
+        info.setD2dGroupId(flow.d2dGroupId);
+        return info;
+    }
+    // Extract the identity half of this tag as a FlowId.
+    FlowId toFlowId() const {
+        FlowId flow;
+        flow.sourceId = getSourceId();
+        flow.destId = getDestId();
+        flow.direction = (Direction)getDirection();
+        flow.d2dTxPeerId = getD2dTxPeerId();
+        flow.d2dRxPeerId = getD2dRxPeerId();
+        flow.drbId = getDrbId();
+        flow.d2dGroupId = getD2dGroupId();
+        return flow;
+    }
 }}
 
 // WIP: Describes logical channels (identified by remote node + LCID) in MAC
@@ -83,6 +114,15 @@ cplusplus(FlowDescriptor) {{
     }
 }}
 
+struct FeedbackRequest
+{
+    bool request;
+    FeedbackType type;
+    TxMode txMode;
+    bool dasAware;
+    RbAllocationType rbAllocationType;
+};
+
 //
 // @class UserControlInfo
 // @brief contains information flowing from Mac to Phy
@@ -94,7 +134,7 @@ cplusplus(FlowDescriptor) {{
 //
 class UserControlInfo extends LteControlInfo {
     //TODO packetLcid and packetMulticastGroupId make no sense in UserControlInfo, eliminate
-    uint16 packetLcid = 0;                 //  only used to indicate BSR type in MAC
+    LogicalCid packetLcid;                 //  only used to indicate BSR type in MAC
     MacNodeId packetMulticastGroupId = NODEID_NONE;     // Identifier for a multicast group (it is in range [0:[2^28)-1] ) -- TODO seems to be used instead of proper MBMS RNTIs stored in destId
 
     bool isNr = false;

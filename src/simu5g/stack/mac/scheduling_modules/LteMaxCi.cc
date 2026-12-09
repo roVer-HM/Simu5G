@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -19,7 +20,7 @@ using namespace omnetpp;
 
 void LteMaxCi::prepareSchedule()
 {
-    EV << NOW << " LteMaxCI::prepareSchedule " << eNbScheduler_->mac_->getMacNodeId() << endl;
+    EV << NOW << " LteMaxCI::schedule " << eNbScheduler_->mac_->getMacNodeId() << endl;
 
     activeConnectionTempSet_ = *activeConnectionSet_;
 
@@ -42,7 +43,7 @@ void LteMaxCi::prepareSchedule()
         // If we are allocating the UL subframe, this connection may be either UL or D2D
         Direction dir;
         if (direction_ == UL)
-            dir = (cid.getLcid() == D2D_SHORT_BSR) ? D2D : (cid.getLcid() == D2D_MULTI_SHORT_BSR) ? D2D_MULTI : direction_;
+            dir = directionFromBsrLcid(cid.getLcid(), direction_);
         else
             dir = DL;
 
@@ -82,7 +83,7 @@ void LteMaxCi::prepareSchedule()
         // Insert the cid score
         score.push(desc);
 
-        EV << NOW << " LteMaxCI::prepareSchedule computed for cid " << cid << " score of " << desc.score_ << endl;
+        EV << NOW << " LteMaxCI::schedule computed for cid " << cid << " score of " << desc.score_ << endl;
     }
 
     if (direction_ == UL || direction_ == DL) { // D2D background traffic not supported (yet?)
@@ -97,7 +98,7 @@ void LteMaxCi::prepareSchedule()
             // The cid for a background UE is a 32-bit integer composed as:
             // - the most significant 16 bits are set to the background UE id (BGUE_MIN_ID+index)
             // - the least significant 16 bits are set to 0 (lcid=0)
-            MacCid bgCid = MacCid(bgUeId, 0);
+            MacCid bgCid = MacCid(bgUeId, LogicalCid(0));
 
             int bytesPerBlock = bgTrafficManager->getBackloggedUeBytesPerBlock(bgUeId, direction_);
 
@@ -125,12 +126,12 @@ void LteMaxCi::prepareSchedule()
             EV << NOW << "LteMaxCI::schedule granted " << granted << " bytes to background UE " << current.x_.getNodeId() << endl;
         }
         else {
-            EV << NOW << " LteMaxCI::prepareSchedule scheduling connection " << current.x_ << " with score of " << current.score_ << endl;
+            EV << NOW << " LteMaxCI::schedule scheduling connection " << current.x_ << " with score of " << current.score_ << endl;
 
             // Grant data to that connection.
             granted = requestGrant(current.x_, 4294967295U, terminate, active, eligible);
 
-            EV << NOW << "LteMaxCI::prepareSchedule granted " << granted << " bytes to connection " << current.x_ << endl;
+            EV << NOW << "LteMaxCI::schedule granted " << granted << " bytes to connection " << current.x_ << endl;
         }
 
         // Exit immediately if the terminate flag is set.
@@ -139,12 +140,12 @@ void LteMaxCi::prepareSchedule()
         // Pop the descriptor from the score list if the active or eligible flag are clear.
         if (!active || !eligible) {
             score.pop();
-            EV << NOW << "LteMaxCI::prepareSchedule connection " << current.x_ << " was found ineligible" << endl;
+            EV << NOW << "LteMaxCI::schedule connection " << current.x_ << " was found ineligible" << endl;
         }
 
         // Set the connection as inactive if indicated by the grant.
         if (!active) {
-            EV << NOW << "LteMaxCI::prepareSchedule scheduling connection " << current.x_ << " set to inactive " << endl;
+            EV << NOW << "LteMaxCI::schedule scheduling connection " << current.x_ << " set to inactive " << endl;
 
             if (num(current.x_.getNodeId()) <= BGUE_MIN_ID) {
                 carrierActiveConnectionSet_.erase(current.x_);

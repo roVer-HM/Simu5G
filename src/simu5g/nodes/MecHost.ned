@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -41,24 +42,24 @@ module MecHost
         string nodeType = "MecHost";						// DO NOT CHANGE
         string gateway = default("upf");
 
-        //#	ME Host Resources
+        //# ME Host Resources
         int maxMecApps = default(0);
         double maxRam @unit("B") = default(32GB);
         double maxDisk @unit("B") = default(100TB);
-        double maxCpuSpeed = default(300000); 	 // CPU's clock speed in Million Instruction per Seconds (MIPS)
+        double maxCpuSpeed = default(300000);         // CPU's clock speed in millions of instructions per second (MIPS)
 
         int numBgMecApps = default(0);
         int numIndependentMecApp = default(0);
 
-        //# List of Base Stations associated to the MEC host
+        //# List of base stations associated with the MEC host
         // This is a string of comma-separated values
         object bsList = default([]);
 
     gates:
-		//to local radio networks
+        // To local radio networks
         inout ppp[];
 
-        //to external networks (internet)
+        // To external networks (internet)
         inout pppIf[];
 
     submodules:
@@ -116,7 +117,7 @@ module MecHost
         //#
         //# internal connection between GtpEndpoint and VirtualisationInfrastrcuture
         //#
-        virtualisationInfrastructure.ppp++ <--> Eth10G <--> upf_mec.filterGate;
+        virtualisationInfrastructure.ppp++ <--> Eth10G <--> upf_mec.dnPppg;
 
         for i=0..numIndependentMecApp-1 {
             independentMecApp[i].socketIn <-- virtualisationInfrastructure.independentMecAppOut[i];

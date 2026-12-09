@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -22,25 +23,26 @@
 #include "simu5g/nodes/ExtCell.h"
 #include "simu5g/stack/mac/LteMacBase.h"
 
-// Forward declaration
-class FlowDescriptor;
-
 namespace simu5g {
 
 using namespace omnetpp;
 
+class UserPlaneNodeControl;
 class UeStatsCollector;
 
 
 struct NodeInfo {
     opp_component_ptr<cModule> moduleRef;
     opp_component_ptr<LteMacBase> macModule;
+    bool isNr = false;    // the node's radio technology, as stated at registration. For a UE
+                          // the id says the same thing (isNrUe()); for a base station this
+                          // is the only record of it, since eNBs and gNBs share one id range.
 };
 
 /**
- * The Binder module has one instance in the whole network.
- * It stores global mapping tables with OMNeT++ module IDs,
- * IP addresses, etc.
+ * The Binder module has one instance per cellular network (a simulation may hold
+ * several such networks, each with its own Binder; see the NED file). It stores
+ * global mapping tables with OMNeT++ module IDs, IP addresses, etc.
  */
 class Binder : public cSimpleModule
 {
@@ -49,8 +51,11 @@ class Binder : public cSimpleModule
     // name of the system (top-level) module
     std::string networkName_;
 
-    std::map<inet::Ipv4Address, MacNodeId> ipAddressToMacNodeId_;
-    std::map<inet::Ipv4Address, MacNodeId> ipAddressToNrMacNodeId_;
+    // A node may be known under several addresses: a UE under those of its cellular
+    // interface (several with IPv6, of either family on a dual-stack UE), a base station
+    // under those of its X2 interfaces
+    std::map<inet::L3Address, MacNodeId> ipAddressToMacNodeId_;
+    std::map<inet::L3Address, MacNodeId> ipAddressToNrMacNodeId_;
 
     // Consolidated node information - replaces nodeIds_, macNodeIdToModuleName_, macNodeIdToModuleRef_, macNodeIdToModule_
     std::map<MacNodeId, NodeInfo> nodeInfoMap_;
@@ -121,18 +126,11 @@ class Binder : public cSimpleModule
     std::map<MacNodeId, std::map<MacNodeId, inet::L3Address>> x2PeerAddress_;
 
     /*
-     * D2D Support
-     */
-    // determines if two D2D-capable UEs are communicating in D2D mode or Infrastructure Mode
-    std::map<MacNodeId, std::map<MacNodeId, LteD2DMode>> d2dPeeringMap_;
-
-    /*
      * Multicast support
      */
     // register here the IDs of the multicast group where UEs participate
     typedef std::set<MacNodeId> MulticastGroupIdSet;
     std::map<MacNodeId, MulticastGroupIdSet> nodeGroupMemberships_;
-    std::set<MacNodeId> multicastTransmitterSet_;
 
     /*
      * Multicast destination ID support
@@ -144,12 +142,17 @@ class Binder : public cSimpleModule
     // Reverse mapping from multicast destination IDs to IPv4 addresses (optional, for debugging)
     std::map<MacNodeId, inet::Ipv4Address> multicastDestIdToAddr_;
 
-    /*
-     * Handover support
-     */
-    // store the id of the UEs that are performing handover
-    std::set<MacNodeId> ueHandoverTriggered_;
-    std::map<MacNodeId, std::pair<MacNodeId, MacNodeId>> handoverTriggered_;
+  public:
+    // The control-plane entry point of a user plane node (a UPF/PGW or a MEC host's UPF), as it
+    // registered (see registerUserPlaneNode())
+    struct UserPlaneNodeRegistration {
+        UserPlaneNodeControl *module = nullptr;
+        CoreNodeType type = UPF;
+        std::string gateway;            // the core network gateway of a MEC host's UPF; empty otherwise
+    };
+
+  private:
+    std::vector<UserPlaneNodeRegistration> userPlaneNodes_;       // in registration order
 
   protected:
     void initialize(int stages) override;
@@ -159,7 +162,7 @@ class Binder : public cSimpleModule
     void finish() override;
 
     // helpers
-    virtual LteD2DMode computeD2DCapability(MacNodeId src, MacNodeId dst);
+    virtual bool isValidNodeId(MacNodeId  nodeId) const;
 
   public:
     Binder() {}
@@ -239,9 +242,27 @@ class Binder : public cSimpleModule
     virtual void registerNode(MacNodeId nodeId, cModule *nodeModule, RanNodeType type, bool isNr = false);
 
     /**
+     * Emitted (with the node id as a long) at the end of unregisterNode(), for holders of
+     * per-node state that this Binder does not own -- notably the optional D2D layer, which
+     * the core must not reference directly. Carries no statistic; it exists only as a
+     * notification.
+     */
+    static simsignal_t nodeUnregisteredSignal_;
+
+    /**
      * Un-registers a node from the global Binder module.
      */
     virtual void unregisterNode(MacNodeId id);
+
+    /**
+     * The user plane nodes' control-plane entry points (UserPlaneNodeControl) register
+     * here during initialization, at INITSTAGE_LOCAL. The CoreControl takes the user
+     * plane nodes it programs from here. (The base stations'
+     * control-plane entry points, ConnectionControlEnb, are found through the node
+     * directory.) gateway is that of a MEC host's UPF, and empty otherwise.
+     */
+    virtual void registerUserPlaneNode(UserPlaneNodeControl *module, CoreNodeType type, const std::string& gateway);
+    const std::vector<UserPlaneNodeRegistration>& getUserPlaneNodes() const { return userPlaneNodes_; }
 
     /**
      * Binds an UE with its serving eNodeB/gNodeB. Invoked at the start of
@@ -294,9 +315,9 @@ class Binder : public cSimpleModule
     virtual LteMacBase *getMacFromMacNodeId(MacNodeId id);
 
     /**
-     * For an UE, returns the serving eNodeB/gNodeB; for an eNodeB/gNodeB, returns the nodeId (the arg).
+     * For a UE, returns the serving eNodeB/gNodeB; for an eNodeB/gNodeB or NODEID_NONE, returns the nodeId itself.
      */
-    virtual MacNodeId getNextHop(MacNodeId nodeId);
+    virtual MacNodeId getServingNodeOrSelf(MacNodeId nodeId);
 
     /**
      * In a Dual Connectivity / Split Bearer setup, returns the Master Node (MeNB, MN)
@@ -316,14 +337,14 @@ class Binder : public cSimpleModule
      * @param address IP address
      * @return MacNodeId corresponding to the IP address
      */
-    virtual MacNodeId getMacNodeId(inet::Ipv4Address address)
+    virtual MacNodeId getMacNodeId(const inet::L3Address& address)
     {
         if (ipAddressToMacNodeId_.find(address) == ipAddressToMacNodeId_.end())
             return NODEID_NONE;
         MacNodeId nodeId = ipAddressToMacNodeId_[address];
 
         // if the UE is disconnected (its master node is 0), check the NR node Id
-        if (getNextHop(nodeId) == NODEID_NONE)
+        if (getServingNodeOrSelf(nodeId) == NODEID_NONE)
             return getNrMacNodeId(address);
         return nodeId;
     }
@@ -334,7 +355,7 @@ class Binder : public cSimpleModule
      * @param address IP address
      * @return MacNodeId corresponding to the IP address
      */
-    virtual MacNodeId getNrMacNodeId(inet::Ipv4Address address)
+    virtual MacNodeId getNrMacNodeId(const inet::L3Address& address)
     {
         if (ipAddressToNrMacNodeId_.find(address) == ipAddressToNrMacNodeId_.end())
             return NODEID_NONE;
@@ -351,25 +372,47 @@ class Binder : public cSimpleModule
     virtual MacNodeId getUeNodeId(MacNodeId ue, bool isNr);
 
     /**
+     * Whether the given base station is an NR node (gNB). Unlike UEs, whose technology is
+     * encoded in the node id range, base stations of both technologies share one id range,
+     * so this reads what the node stated at registration.
+     */
+    virtual bool isNrNodeB(MacNodeId nodeB);
+
+    /**
      * author Alessandro Noferi
      *
-     * Returns the IP address for the given MacNodeId
+     * Returns the IPv4 address for the given MacNodeId, or the unspecified address
+     * if the node has none (e.g. an IPv6-only UE). The MEC service APIs report UEs by
+     * IPv4 address.
      *
      * @param MacNodeId of the node
-     * @return IP address corresponding to the MacNodeId
+     * @return IPv4 address corresponding to the MacNodeId
      *
      */
     virtual inet::Ipv4Address getIPv4Address(MacNodeId nodeId)
     {
         for (const auto& kv : ipAddressToMacNodeId_) {
-            if (kv.second == nodeId)
-                return kv.first;
+            if (kv.second == nodeId && kv.first.getType() == inet::L3Address::IPv4)
+                return kv.first.toIpv4();
         }
         for (const auto& kv : ipAddressToNrMacNodeId_) {
-            if (kv.second == nodeId)
-                return kv.first;
+            if (kv.second == nodeId && kv.first.getType() == inet::L3Address::IPv4)
+                return kv.first.toIpv4();
         }
         return inet::Ipv4Address::UNSPECIFIED_ADDRESS;
+    }
+
+    /**
+     * Returns the addresses the given node is known by (see setMacNodeId()), of
+     * either family, in address order
+     */
+    virtual std::vector<inet::L3Address> getAddresses(MacNodeId nodeId)
+    {
+        std::vector<inet::L3Address> addresses;
+        for (const auto& kv : isNrUe(nodeId) ? ipAddressToNrMacNodeId_ : ipAddressToMacNodeId_)
+            if (kv.second == nodeId)
+                addresses.push_back(kv.first);
+        return addresses;
     }
 
     /**
@@ -378,7 +421,7 @@ class Binder : public cSimpleModule
      * @param address IP address
      * @return X2NodeId corresponding to the IP address
      */
-    virtual X2NodeId getX2NodeId(inet::Ipv4Address address)
+    virtual X2NodeId getX2NodeId(const inet::L3Address& address)
     {
         return getMacNodeId(address);
     }
@@ -388,7 +431,7 @@ class Binder : public cSimpleModule
      *
      * @param address IP address
      */
-    virtual void setMacNodeId(inet::Ipv4Address address, MacNodeId nodeId)
+    virtual void setMacNodeId(const inet::L3Address& address, MacNodeId nodeId)
     {
         if (isNrUe(nodeId))
             ipAddressToNrMacNodeId_[address] = nodeId;
@@ -397,18 +440,44 @@ class Binder : public cSimpleModule
     }
 
     /**
+     * Removes the association of the given IP address with the given MacNodeId, if any.
+     *
+     * @param address IP address
+     */
+    virtual void unsetMacNodeId(const inet::L3Address& address, MacNodeId nodeId)
+    {
+        auto& addressToNodeId = isNrUe(nodeId) ? ipAddressToNrMacNodeId_ : ipAddressToMacNodeId_;
+        auto it = addressToNodeId.find(address);
+        if (it != addressToNodeId.end() && it->second == nodeId)
+            addressToNodeId.erase(it);
+    }
+
+    /**
      * Associates the given IP address with the given X2NodeId.
      *
      * @param address IP address
      */
-    virtual void setX2NodeId(inet::Ipv4Address address, X2NodeId nodeId)
+    virtual void setX2NodeId(const inet::L3Address& address, X2NodeId nodeId)
     {
         setMacNodeId(address, nodeId);
     }
 
     virtual inet::L3Address getX2PeerAddress(X2NodeId srcId, X2NodeId destId)
     {
-        return x2PeerAddress_[srcId][destId];
+        auto it = x2PeerAddress_.find(srcId);
+        if (it == x2PeerAddress_.end() || it->second.find(destId) == it->second.end())
+            throw omnetpp::cRuntimeError("Binder::getX2PeerAddress(): base station %hu has no X2 link to %hu", num(srcId), num(destId));
+        return it->second.at(destId);
+    }
+
+    /**
+     * Whether the base station has an X2 link to the peer: one of its X2
+     * applications connects to that peer.
+     */
+    virtual bool hasX2Peer(X2NodeId nodeId, X2NodeId peerId) const
+    {
+        auto it = x2PeerAddress_.find(nodeId);
+        return it != x2PeerAddress_.end() && it->second.count(peerId) != 0;
     }
 
     virtual void setX2PeerAddress(X2NodeId srcId, X2NodeId destId, inet::L3Address interfAddr)
@@ -428,10 +497,6 @@ class Binder : public cSimpleModule
      * Returns true if the given address belongs to a MEC host
      */
     virtual bool isMecHost(const inet::L3Address& mecHostAddress);
-    /**
-     * Returns true if the given node id is valid
-     */
-    virtual bool isValidNodeId(MacNodeId  nodeId) const;
     /**
      * Returns the UPF address corresponding to the given MEC Host address
      */
@@ -520,7 +585,7 @@ class Binder : public cSimpleModule
      */
     virtual simtime_t getLastUpdateUlTransmissionInfo();
     virtual void initAndResetUlTransmissionInfo();
-    virtual void storeUlTransmissionMap(GHz carrierFreq, Remote antenna, RbMap& rbMap, MacNodeId nodeId, MacCellId cellId, LtePhyBase *phy, Direction dir);
+    virtual void storeUlTransmissionMap(GHz carrierFreq, Remote antenna, RbMap& rbMap, MacNodeId nodeId, MacCellId cellId, PhyBase *phy, Direction dir);
     virtual void storeUlTransmissionMap(GHz carrierFreq, Remote antenna, RbMap& rbMap, MacNodeId nodeId, MacCellId cellId, TrafficGeneratorBase *trafficGen, Direction dir);  // overloaded function for bgUes
     virtual const std::vector<std::vector<UeAllocationInfo>> *getUlTransmissionMap(GHz carrierFreq, UlTransmissionMapTTI t);
     /*
@@ -530,26 +595,14 @@ class Binder : public cSimpleModule
     virtual int getX2Port(X2NodeId nodeId);
 
     /*
-     * D2D Support
-     */
-    virtual bool checkD2DCapability(MacNodeId src, MacNodeId dst);
-    virtual bool getD2DCapability(MacNodeId src, MacNodeId dst);
-
-    virtual std::map<MacNodeId, std::map<MacNodeId, LteD2DMode>> *getD2DPeeringMap();
-    virtual LteD2DMode getD2DMode(MacNodeId src, MacNodeId dst);
-    virtual bool isFrequencyReuseEnabled(MacNodeId nodeId);
-
-    /*
      * Multicast Support
      */
     // add the group to the set of multicast group of nodeId
     virtual void joinMulticastGroup(MacNodeId nodeId, MacNodeId multicastDestId);
     // check if the node is enrolled in the group
     virtual bool isInMulticastGroup(MacNodeId nodeId, MacNodeId multicastDestId);
-    // add one multicast transmitter
-    virtual void addD2DMulticastTransmitter(MacNodeId nodeId);
-    // get multicast transmitters
-    virtual std::set<MacNodeId>& getD2DMulticastTransmitters();
+    // the multicast groups the node is enrolled in (empty if none)
+    virtual std::set<MacNodeId> getMulticastGroups(MacNodeId nodeId);
 
     /*
      * Multicast Destination ID Support
@@ -564,17 +617,6 @@ class Binder : public cSimpleModule
     virtual MacNodeId getDestIdForMulticastAddress(inet::Ipv4Address multicastAddr);
     // Get multicast address from destination ID
     virtual inet::Ipv4Address getAddressForMulticastDestId(MacNodeId multicastDestId);
-
-    /*
-     *  Handover support
-     */
-    virtual void addUeHandoverTriggered(MacNodeId nodeId);
-    virtual bool hasUeHandoverTriggered(MacNodeId nodeId);
-    virtual void removeUeHandoverTriggered(MacNodeId nodeId);
-
-    virtual void addHandoverTriggered(MacNodeId nodeId, MacNodeId srcId, MacNodeId destId);
-    virtual const std::pair<MacNodeId, MacNodeId> *getHandoverTriggered(MacNodeId nodeId);
-    virtual void removeHandoverTriggered(MacNodeId nodeId);
 
     virtual void updateUeInfoCellId(MacNodeId nodeId, MacCellId cellId);
 
@@ -609,19 +651,8 @@ class Binder : public cSimpleModule
     virtual CellInfo *getCellInfoByNodeId(MacNodeId nodeId);
     virtual cModule *getPhyByNodeId(MacNodeId nodeId);
     virtual cModule *getMacByNodeId(MacNodeId nodeId);
-    virtual cModule *getRlcByNodeId(MacNodeId nodeId, LteRlcType rlcType);
-    virtual cModule *getPdcpByNodeId(MacNodeId nodeId);
     virtual cModule *getRrcByNodeId(MacNodeId nodeId);
-
-    // SMF-like Session Management Functions
-    virtual void establishUnidirectionalDataConnection(FlowControlInfo *lteInfo);
-    virtual void establishIncomingConnections(FlowControlInfo *lteInfo, bool withPdcp);
-
-  private:
-    virtual bool isDualConnectivityRequired(FlowControlInfo *info);
-    virtual void createConnection(FlowControlInfo *lteInfo, bool withPdcp);
-    virtual void createIncomingConnectionOnNode(MacNodeId nodeId, FlowControlInfo *lteInfo, bool withPdcp);
-    virtual void createOutgoingConnectionOnNode(MacNodeId nodeId, FlowControlInfo *lteInfo, bool withPdcp);
+    virtual cModule *getIp2NicByNodeId(MacNodeId nodeId);
 };
 
 } //namespace

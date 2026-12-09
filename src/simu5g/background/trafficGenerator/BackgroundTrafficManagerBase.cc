@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -11,7 +12,7 @@
 
 #include "simu5g/background/trafficGenerator/BackgroundTrafficManagerBase.h"
 #include "simu5g/background/trafficGenerator/ActiveUeNotification_m.h"
-#include "simu5g/stack/phy/channelmodel/LteChannelModel.h"
+#include "simu5g/stack/phy/channelmodel/ChannelModelBase.h"
 
 namespace simu5g {
 
@@ -56,6 +57,12 @@ void BackgroundTrafficManagerBase::initialize(int stage)
             bgUe_.push_back(check_and_cast<TrafficGeneratorBase *>(getParentModule()->getSubmodule("bgUE", i)->getSubmodule("generator")));
 
         phyPisaData_ = &(binder_->phyPisaData);
+
+        WATCH(backloggedBgUes_[UL]);
+        WATCH(backloggedBgUes_[DL]);
+        WATCH(backloggedRtxBgUes_[UL]);
+        WATCH(backloggedRtxBgUes_[DL]);
+        WATCH(waitingForRac_);
     }
     if (stage == INITSTAGE_SIMU5G_BACKGROUNDTRAFFICMANAGER) {
         BgTrafficManagerInfo *info = new BgTrafficManagerInfo();
@@ -134,7 +141,7 @@ Cqi BackgroundTrafficManagerBase::computeCqi(int bgUeIndex, Direction dir, inet:
 Cqi BackgroundTrafficManagerBase::computeCqiFromSinr(double sinr)
 {
     int newsnr = floor(sinr + 0.5);
-    if (newsnr < phyPisaData_->minSnr())
+    if (newsnr <= phyPisaData_->minSnr())
         return 0;
     if (newsnr > phyPisaData_->maxSnr())
         return 15;
@@ -145,12 +152,12 @@ Cqi BackgroundTrafficManagerBase::computeCqiFromSinr(double sinr)
     double low = 2;
 
     // TODO do this once in the initialize
-    min.resize(phyPisaData_->nMcs(), 2);
+    min.resize(phyPisaData_->nCqi(), 2);
 
     double targetBler = 0.01; // TODO get this from parameters
 
-    for (int i = 0; i < phyPisaData_->nMcs(); i++) {
-        double tmp = phyPisaData_->getBler(txm, i, newsnr);
+    for (int i = 0; i < phyPisaData_->nCqi(); i++) {
+        double tmp = phyPisaData_->getBler(txm, i + 1, newsnr);
         double diff = targetBler - tmp;
         min[i] = (diff > 0) ? diff : (diff * -1);
         if (low >= min[i]) {

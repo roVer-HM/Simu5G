@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -24,7 +25,7 @@ namespace simu5g {
 
 Define_Module(TrafficLightController);
 
-Register_Enum_WithVar(trafficLightStateEnum, TrafficLightState, (OFF, GREEN, YELLOW, RED));
+Register_Enum(TrafficLightState, (OFF, GREEN, YELLOW, RED));
 
 TrafficLightController::~TrafficLightController() {
     cancelAndDelete(stateMsg_);
@@ -74,6 +75,11 @@ void TrafficLightController::initialize(int stage)
 
     bidirectional_ = par("bidirectional");
 
+    WATCH(tlPosition_);
+    WATCH(state_);
+    WATCH(queuedCars_[0]);
+    WATCH(queuedCars_[1]);
+
     scheduleAt(simTime() + startTime_, stateMsg_);
 }
 
@@ -83,8 +89,9 @@ void TrafficLightController::handleMessage(cMessage *msg)
         if (msg == stateMsg_) {
             EV << "TrafficLightController::handleMessage: changeState" << endl;
             if (state_ == OFF) {
-                state_ = trafficLightStateEnum->resolveName<TrafficLightState>(par("startState"));
-                std::string color = trafficLightStateEnum->getNameForValue(state_);
+                cEnum *trafficLightStateEnum = cEnum::get("simu5g::TrafficLightState");
+                state_ = static_cast<TrafficLightState>(trafficLightStateEnum->lookup(par("startState")));
+                std::string color = trafficLightStateEnum->getStringFor(state_);
                 getParentModule()->getDisplayString().setTagArg("i", 1, color.c_str());
                 if (state_ == RED)
                     drawRect();

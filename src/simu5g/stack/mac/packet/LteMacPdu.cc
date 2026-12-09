@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -38,9 +39,8 @@ void LteMacPdu::forEachChild(cVisitor *v)
     }
 }
 
-void LteMacPdu::pushSdu(Packet *pkt)
+void LteMacPdu::pushSdu(Packet *pkt, LogicalCid lcid)
 {
-    LogicalCid lcid = pkt->getTag<FlowControlInfo>()->getLcid();
     pkt->clearTags();
 
     appendLcid(lcid);
@@ -51,11 +51,10 @@ void LteMacPdu::pushSdu(Packet *pkt)
     setChunkLength(b(getBitLength()));
 }
 
-Packet* LteMacPdu::popSdu()
+Packet* LteMacPdu::popSdu(LogicalCid& lcid)
 {
     Packet *pkt = removeSdu(0);
-    LogicalCid lcid = getLcid(0);
-    pkt->addTag<FlowControlInfo>()->setLcid(lcid);
+    lcid = getLcid(0);
 
     eraseSdu(0);
     eraseLcid(0);

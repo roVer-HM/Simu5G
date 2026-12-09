@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -83,8 +84,10 @@ void LteHarqBufferTx::markSelected(UnitList unitIds, unsigned char availableTbs)
             cwList.pop_front();
             auto pkt2 = processes_[acid]->getPdu(cw);
             auto guestPdu = pkt2->removeAtFront<LteMacPdu>();
-            while (guestPdu->hasSdu())
-                basePdu->pushSdu(guestPdu->popSdu());
+            while (guestPdu->hasSdu()) {
+                LogicalCid lcid;
+                basePdu->pushSdu(guestPdu->popSdu(lcid), lcid);
+            }
             while (guestPdu->hasCe())
                 basePdu->pushCe(guestPdu->popCe());
             pkt2->insertAtFront(guestPdu);
@@ -129,7 +132,6 @@ void LteHarqBufferTx::insertPdu(unsigned char acid, Codeword cw, Packet *pkt)
                                                                                                   "codeword id: " << (int)cw << " "
                                                                                                                                 "for node with id " << tag->getDestId() << endl;
 
-    macOwner_->insertMacPdu(pkt);
 }
 
 UnitList LteHarqBufferTx::firstAvailable()
@@ -206,9 +208,7 @@ void LteHarqBufferTx::receiveHarqFeedback(Packet *pkt)
      * since it deletes the pdu
      */
     if (harqResult == HARQACK) {
-        auto macPdu = processes_[acid]->getPdu(cw)->peekAtFront<LteMacPdu>();
-        auto userInfo = pkt->getTag<UserControlInfo>();
-        macOwner_->harqAckToFlowObserver(userInfo, macPdu);
+        macOwner_->harqAckToFlowObserver(processes_[acid]->getPdu(cw));
     }
 
     bool reset = processes_[acid]->pduFeedback(harqResult, cw);

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -43,6 +44,11 @@ class MultihopD2DStatistics : public cSimpleModule
     struct ReceptionStatus {
         simtime_t delay_;
         int hops_;
+
+        friend std::ostream& operator<<(std::ostream& os, const ReceptionStatus& e) {
+            os << "delay=" << e.delay_ << " hops=" << e.hops_;
+            return os;
+        }
     };
     typedef std::map<MacNodeId, ReceptionStatus> DeliveryStatus;
 
@@ -57,6 +63,11 @@ class MultihopD2DStatistics : public cSimpleModule
         unsigned int numDuplicates_ = 0;
 
         TransmissionInfo()  { }
+
+        friend std::ostream& operator<<(std::ostream& os, const TransmissionInfo& e) {
+            os << "sent=" << e.numSent_ << " suppressed=" << e.numSuppressed_ << " duplicates=" << e.numDuplicates_;
+            return os;
+        }
     };
     std::map<unsigned short, TransmissionInfo> eventTransmissionInfo_;
 

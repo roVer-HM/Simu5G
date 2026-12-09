@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -9,7 +10,6 @@
 // and cannot be removed from it.
 //
 
-//#include <math.h>
 #include <cmath>
 #include "simu5g/stack/phy/feedback/LteFeedbackComputationRealistic.h"
 #include "simu5g/common/blerCurves/PhyPisaData.h"
@@ -22,7 +22,7 @@ using namespace omnetpp;
 
 LteFeedbackComputationRealistic::LteFeedbackComputationRealistic(Binder *binder, double targetBler, unsigned int numBands) : targetBler_(targetBler), numBands_(numBands), phyPisaData_(&(binder->phyPisaData))
 {
-    baseMin_.resize(phyPisaData_->nMcs(), 2);
+    baseMin_.resize(phyPisaData_->nCqi(), 2);
 }
 
 
@@ -82,7 +82,7 @@ unsigned int LteFeedbackComputationRealistic::computeRank(MacNodeId id)
 Cqi LteFeedbackComputationRealistic::getCqi(TxMode txmode, double snr)
 {
     int newsnr = floor(snr + 0.5);
-    if (newsnr < phyPisaData_->minSnr())
+    if (newsnr <= phyPisaData_->minSnr())
         return 0;
     if (newsnr > phyPisaData_->maxSnr())
         return 15;
@@ -92,8 +92,8 @@ Cqi LteFeedbackComputationRealistic::getCqi(TxMode txmode, double snr)
     double low = 2;
 
     min = baseMin_;
-    for (int i = 0; i < phyPisaData_->nMcs(); i++) {
-        double tmp = phyPisaData_->getBler(txm, i, newsnr);
+    for (int i = 0; i < phyPisaData_->nCqi(); i++) {
+        double tmp = phyPisaData_->getBler(txm, i + 1, newsnr);
         double diff = targetBler_ - tmp;
         min[i] = (diff > 0) ? diff : (diff * -1);
         if (low >= min[i]) {

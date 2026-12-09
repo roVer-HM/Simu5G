@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -10,241 +11,134 @@
 //
 
 
+
 package simu5g.nodes;
 
 import inet.applications.contract.IApp;
-import inet.common.MessageDispatcher;
-import simu5g.stack.ICellularNic;
-import inet.common.packet.recorder.PcapRecorder;
-import inet.linklayer.contract.IEthernetLayer; // for inet-4.6
-import inet.linklayer.ethernet.contract.IEthernetLayer; // for inet-4.5
-import inet.linklayer.contract.IEthernetInterface;
-import inet.linklayer.contract.ILoopbackInterface;
-import inet.mobility.contract.IMobility;
-import inet.networklayer.common.InterfaceTable;
-import inet.networklayer.contract.INetworkLayer;
-import inet.transportlayer.contract.ISctp;
-import inet.transportlayer.contract.ITcp;
-import inet.transportlayer.contract.IUdp;
+import inet.linklayer.contract.IMacForwardingTable;
+import inet.node.inet.StandardHost;
 import simu5g.corenetwork.statsCollector.UeStatsCollector;
+import simu5g.stack.IUeCellularNic;
 
 
 //
 // Models a User Equipment (UE) in a 4G LTE network. It is a host equipped with
 // an LTE Network Interface Card (NIC), allowing the UE to connect to an ~eNodeB module via the
 // Radio Access Network (RAN) of the LTE network and communicate with any other host in the system.
-// In addition to a NIC submodule, this compound module includes all the higher layers of the protocol stack,
-// from IP to application modules. It supports a configurable number of UDP and TCP applications. It
-// also features an Ethernet interface, which is utilized in real-time emulation mode to connect the UE
-// to the real network (outside the simulator) via a virtual Ethernet interface.
+// The UE is an INET ~StandardHost with the cellular NIC as an additional network
+// interface of its link layer, so it has all the higher layers of the protocol stack,
+// from the link layer to the application modules, and the configuration options of
+// ~StandardHost (numApps, hasUdp, hasTcp, hasIpv4, hasIpv6, numEthInterfaces, etc.).
+// Its Ethernet interfaces (eth[]) are utilized in real-time emulation mode to connect
+// the UE to the real network (outside the simulator) via a virtual Ethernet interface.
 //
-module LteUe
+// The cellular interface comes after lo0 and the eth[] interfaces in the interface
+// table. An address given as the UE's name (e.g. "ue[0]") resolves to the first
+// non-loopback interface that has an address, so to an eth[] interface's address
+// if one has an IP address; to get the address of the cellular interface, name it:
+// "ue[0]%cellular".
+//
+// The UE has one session, whose type it requests when it registers with the core
+// network (the PDU session type of the PDU Session Establishment Request in a 5G
+// core, the PDN type in an EPC): the sessionType parameter. The network establishes
+// the session with that type, or rejects it with an error if its core network cannot
+// carry it. The IP types ("IPv4", "IPv6", "IPv4v6") are carried by both core
+// networks; "Unstructured" and "Ethernet" need a 5G core.
+//
+// An Unstructured session carries opaque payload, from an application attached to
+// the NIC directly (an ~UnstructuredApp in the unstructuredApp submodule vector, see
+// numUnstructuredApps) to the server the anchor UPF's N6 end of the session is
+// configured with (see ~UserPlaneNodeControl). The session has one QoS flow, the
+// default one, on one bearer, the default DRB; it is not supported on a D2D-capable
+// UE (hasD2D). Such a UE normally has no IP layer (hasIpv4 = false).
+//
+// An Ethernet session carries Ethernet frames between the UE and the anchor UPF's
+// Ethernet bridge (see ~EthernetSessionBridge), which switches them among the UPF's Ethernet
+// sessions and its N6 Ethernet LAN; the frames cross the session without their FCS
+// (TS 23.501 5.6.10.2). The UE's link layer is then that of an INET Ethernet node
+// (EthernetLayer, Ieee8021qProtocol), whose Ethernet ports are the cellular NIC and the
+// eth[] interfaces. With ethernetMode = "host", the UE is an Ethernet host: raw Ethernet
+// applications (e.g. INET's EthernetSourceApp and EthernetSinkApp) send and receive with
+// the NIC's MAC address. With ethernetMode = "bridge", the UE bridges (BridgingLayer)
+// the NIC and its eth[] interfaces, whose ethg[] gates connect the devices behind it
+// (numEthInterfaces). The QoS rules classify a frame by its headers (e.g. its 802.1Q
+// priority); a dscpAsQfi rule does not apply to a frame. The session is not supported
+// on a D2D-capable UE (hasD2D), and not with ROHC. Such a UE normally has no IP layer
+// (hasIpv4 = false): nothing configures IP over the session automatically.
+//
+module LteUe extends StandardHost
 {
     parameters:
-        @networkNode();
-        @display("i=device/pocketpc;bgb=858,659");
-        @figure[applicationLayer](type=rectangle; pos=250,6; size=600,130; lineColor=#808080; cornerRadius=5; fillColor=#ffff00; fillOpacity=0.1);
-        @figure[applicationLayer.title](type=text; pos=845,11; anchor=ne; text="application layer");
-        @figure[transportLayer](type=rectangle; pos=250,156; size=600,130; fillColor=#ff0000; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
-        @figure[transportLayer.title](type=text; pos=845,161; anchor=ne; text="transport layer");
-        @figure[networkLayer](type=rectangle; pos=250,306; size=600,130; fillColor=#00ff00; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
-        @figure[networkLayer.title](type=text; pos=845,311; anchor=ne; text="network layer");
-        @figure[linkLayer](type=rectangle; pos=250,456; size=600,130; fillColor=#0000ff; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
-        @figure[linkLayer.title](type=text; pos=845,461; anchor=ne; text="link layer");
-        @figure[submodules];
+        @display("i=device/pocketpc");
 
         //# Apps
-        int numApps = default(0);   // no of apps.
-                                    // Specify the app types in INI file with app[0..1].typename="UdpVideoStreamClient" syntax
-
-        //# Transport layer
-        bool hasUdp = default(firstAvailableOrEmpty("Udp") != "");
-        bool hasTcp = default(firstAvailableOrEmpty("Tcp", "TcpLwip", "TcpNsc") != "");
-        bool hasSctp = default(false);
+        int numUnstructuredApps = default(0);  // Number of apps attached to the cellular NIC directly (0 or 1), for a UE whose session is of type Unstructured
 
         //# Node specs
         string nodeType = "UE";  // DO NOT CHANGE
-        int servingNodeId = default(0); // the initial serving eNodeB of the UE; 0 if none
+        int servingNodeId = default(0); // The initial serving eNodeB of the UE; 0 if none
         int macNodeId = default(1025+simu5g_seq("LteUe_macNodeId"));
+        string sessionType @enum("IPv4","IPv6","IPv4v6","Ethernet","Unstructured") = default("IPv4");  // The type of the session the UE requests (see the main comment)
+        string ethernetMode @enum("host","bridge") = default("host");  // Ethernet sessions only: the UE is an Ethernet host, or a bridge for the devices on its eth[] interfaces (see the main comment)
+        bool hasEthernetSession = sessionType == "Ethernet";  // Do not change: whether the UE has the Ethernet link layer (see the main comment)
 
-        //# Network Layer specs
-        bool hasIpv4 = default(true);
-        bool hasIpv6 = default(false);
-        *.interfaceTableModule = default(absPath(".interfaceTable"));
-        *.routingTableModule = default("^.ipv4.routingTable");
-        *.mobilityModule = default(absPath(".mobility"));
+        //# D2D support: selects the D2D-capable NIC variant (see the cellularNic submodule).
+        //# An explicit cellularNic.typename in the ini file still overrides this.
+        bool hasD2D = default(false);
 
         //# External Ethernet interfaces
-        int numEthInterfaces = default(0);
         string extHostAddress = default("");
-
-        //# Loopback interfaces
-        int numLoInterfaces = default(1);
-
-        //# Num of PcapRecorders
-        int numPcapRecorders = default(0); // no of PcapRecorders
 
         bool hasRniSupport = default(false);
         cellularNic.mac.collectorModule = hasRniSupport ? "^.^.ueCollector" : "";
-        cellularNic.phy.hasCollector = hasRniSupport;
+        cellularNic.rrc.connectionControl.hasCollector = hasRniSupport;
+
+        mobility.typename = default("StationaryMobility");
+
+        //# the link layer of an Ethernet session; otherwise only the eth[] interfaces of
+        //# emulation mode have a link-layer protocol (EthernetEncapsulation)
+        ethernet.typename = default(hasEthernetSession ? "EthernetLayer" : sizeof(ethg) > 0 ? "EthernetEncapsulation" : "");
+        ethernet.hasSocketSupport = default(true);
+        ethernet.*.promiscuous = default(ethernetMode == "bridge");
+        ieee8021q.typename = default(hasEthernetSession ? "Ieee8021qProtocol" : "");
+        bridging.typename = default(hasEthernetSession && ethernetMode == "bridge" ? "BridgingLayer" : "");
+        bridging.macTableModule = default(absPath(".macTable"));
+        eth[*].typename = default(hasEthernetSession ? "LayeredEthernetInterface" : "ExtLowerEthernetInterface");
 
     gates:
-        input radioIn @directIn;     // connection to master
+        input lteRadioIn @directIn;     // Connection to master
 
     submodules:
-        interfaceTable: InterfaceTable {
-            @display("p=127,257;is=s");
-        }
-        mobility: <default("StationaryMobility")> like IMobility {
-            @display("p=127,172;is=s");
-        }
-
-        //# layer submodules (must be ordered from lower to upper layers)
-
-        //# link layer
-        lo[numLoInterfaces]: <default("LoopbackInterface")> like ILoopbackInterface {
-            parameters:
-                @display("p=503,590,row,150");
-        }
-        cellularNic: <default("LteNicUe")> like ICellularNic {
+        cellularNic: <default(hasD2D ? "LteNicUeD2D" : "LteNicUe")> like IUeCellularNic {
             nodeType = parent.nodeType;
-            @display("p=355,589");
+            sessionType = parent.sessionType;
+            @display("p=600,975");
         }
-
-        //# ethernet interface used for communicating with external applications in emulation mode
-        eth[numEthInterfaces]: <default("ExtLowerEthernetInterface")> like IEthernetInterface {
-            parameters:
-                @display("p=674,590,row,150;q=txQueue");
+        macTable: <default("MacForwardingTable")> like IMacForwardingTable if hasEthernetSession && ethernetMode == "bridge" {
+            @display("p=125,880;is=s");
         }
-        encap: <default("EthernetEncapsulation")> like IEthernetLayer if typename != "" {
-            parameters:
-                registerProtocol = true;
-                @display("p=674,500");
-        }
-
-        //# network layer
-        ipv4: <default("Ipv4NetworkLayer")> like INetworkLayer if hasIpv4 {
-            parameters:
-                @display("p=375,376;q=queue");
-        }
-        ipv6: <default("Ipv6NetworkLayer")> like INetworkLayer if hasIpv6 {
-            parameters:
-                @display("p=525,376;q=queue");
-        }
-
-        //# transport layer
-        udp: <default(firstAvailableOrEmpty("Udp"))> like IUdp if hasUdp {
-            parameters:
-                @display("p=375,226");
-        }
-        tcp: <default(firstAvailableOrEmpty("Tcp", "TcpLwip", "TcpNsc"))> like ITcp if hasTcp {
-            parameters:
-                @display("p=525,226");
-        }
-        sctp: <default(firstAvailableOrEmpty("Sctp"))> like ISctp if hasSctp {
-            parameters:
-                @display("p=675,226");
-        }
-
-        //# app layer
-        app[numApps]: <> like IApp {
-            @display("p=374,72,row,140");
-        }
-
-        //# message dispatcher for SAP between application and transport layer
-        at: MessageDispatcher {
-            parameters:
-                @display("p=550,146;b=600,5,,,,1");
-        }
-        //# message dispatcher for SAP between transport and network layer
-        tn: MessageDispatcher {
-            parameters:
-                @display("p=550,300;b=600,5,,,,1");
-        }
-        //# message dispatcher for SAP to link layer
-        nl: MessageDispatcher {
-            parameters:
-                @display("p=550,446;b=600,5,,,,1");
-        }
-        //# PcapRecorders
-        pcapRecorder[numPcapRecorders]: PcapRecorder {
-            @display("p=126,346,r,10");
+        unstructuredApp[numUnstructuredApps]: <default("UnstructuredApp")> like IApp {
+            @display("p=1125,75,row,150");
         }
 
         //# UeStatsCollector - for MEC
         ueCollector: UeStatsCollector if hasRniSupport {
-            @display("p=126,588;is=s");
+            @display("p=125,960;is=s");
         }
 
     connections allowunconnected:
-
-        //#
-        //# Internal Tcp/Udp applications connections with transport layer
-        //#
-
-        for i=0..numApps-1 {
-            app[i].socketOut --> at.in++;
-            app[i].socketIn <-- at.out++;
+        // the payload of an Unstructured session goes to and from the NIC with no
+        // transport or network layer in between
+        for i=0..numUnstructuredApps-1 {
+            unstructuredApp[i].socketOut --> nl.in++;
+            unstructuredApp[i].socketIn <-- nl.out++;
         }
 
-        at.out++ --> udp.appIn if hasUdp;
-        at.in++ <-- udp.appOut if hasUdp;
-
-        at.out++ --> tcp.appIn if hasTcp;
-        at.in++ <-- tcp.appOut if hasTcp;
-
-        at.out++ --> sctp.appIn if hasSctp;
-        at.in++ <-- sctp.appOut if hasSctp;
-
-        //#
-		//# Internal transport layer connections to network layer
-		//#
-
-        udp.ipOut --> tn.in++ if hasUdp;
-        udp.ipIn <-- tn.out++ if hasUdp;
-
-        tcp.ipOut --> tn.in++ if hasTcp;
-        tcp.ipIn <-- tn.out++ if hasTcp;
-
-        sctp.ipOut --> tn.in++ if hasSctp;
-        tn.out++ --> sctp.ipIn if hasSctp;
-
-        ipv4.ifIn <-- nl.out++ if hasIpv4;
-        ipv4.ifOut --> nl.in++ if hasIpv4;
-
-        ipv4.transportIn <-- tn.out++ if hasIpv4;
-        ipv4.transportOut --> tn.in++ if hasIpv4;
-
-        ipv6.ifIn <-- nl.out++ if hasIpv6;
-        ipv6.ifOut --> nl.in++ if hasIpv6;
-
-        ipv6.transportIn <-- tn.out++ if hasIpv6;
-        ipv6.transportOut --> tn.in++ if hasIpv6;
-
-        tn.out++ --> nl.in++;
-        tn.in++ <-- nl.out++;
-
-        //#
-        //# Internal link layer connections to network layer
-        //#
-
-        cellularNic.upperLayerOut --> nl.in++;
-        cellularNic.upperLayerIn <-- nl.out++;
-
-        for i=0..numEthInterfaces-1 {
-            encap.lowerLayerOut --> eth[i].upperLayerIn;
-            encap.lowerLayerIn <-- eth[i].upperLayerOut;
-        }
-        encap.upperLayerOut --> nl.in++ if numEthInterfaces != 0;
-        encap.upperLayerIn <-- nl.out++ if numEthInterfaces != 0;
-
-        for i=0..numLoInterfaces-1 {
-            nl.out++ --> lo[i].upperLayerIn;
-            lo[i].upperLayerOut --> nl.in++;
-        }
+        cellularNic.upperLayerOut --> li.in++;
+        cellularNic.upperLayerIn <-- li.out++;
 
         //#
         //# Connections between LTE/NR NIC and the radio medium
         //#
-        cellularNic.radioIn <-- radioIn;
+        cellularNic.radioIn <-- lteRadioIn;
 }

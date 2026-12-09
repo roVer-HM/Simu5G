@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -23,59 +24,59 @@ simple BackgroundCellChannelModel
         @display("i=block/control");
         @class("BackgroundCellChannelModel");
 
-        // modules
+        // Module references
         string binderModule = default("binder");
 
         // Enable/disable shadowing
         bool shadowing = default(true);
 
-        // Pathloss scenario from ITU -->
+        // Path loss scenario, in ITU terminology
         string scenario @enum(INDOOR_HOTSPOT,URBAN_MICROCELL,URBAN_MACROCELL,RURAL_MACROCELL,SUBURBAN_MACROCELL,UNKNOWN_SCENARIO) = default("URBAN_MACROCELL");
 
-        // eNodeB height -->
+        // eNodeB height
         double nodebHeight @unit(m) = default(25m);
-        // Building height -->
+        // Building height
         double buildingHeight @unit(m) = default(20m);
-        // determines if the UE is inside a building
+        // Determines if the UE is inside a building
         bool insideBuilding = default(false);
 
-        double streetWidth @unit(m) = default(20m); //TODO width
+        double streetWidth @unit(m) = default(20m); // TODO width
         double ueHeight @unit(m) = default(1.5m);
         bool tolerateMaxDistViolation = default(false);
 
         double correlationDistance @unit(m) = default(50m);
 
-        // Antenna Gain of UE --> wrt an isotropic antenna
+        // Antenna gain of the UE, relative to an isotropic antenna
         double antennaGainUe @unit(dBi) = default(0dBi);
-        // Antenna Gain of eNodeB -->
+        // Antenna gain of the eNodeB
         double antennGainEnB @unit(dBi) = default(18dBi);
-        // Antenna Gain of Micro node -->
+        // Antenna gain of the micro node
         double antennGainMicro @unit(dBi) = default(5dBi);
-        // Thermal Noise for 10 MHz of Bandwidth -->
+        // Thermal noise for 10 MHz of bandwidth
         double thermalNoise @unit(dBm) = default(-104.5dBm);
-        // Ue noise figure -->
+        // UE noise figure
         double ueNoiseFigure @unit(dBm) = default(7dBm);
-        // eNodeB noise figure -->
+        // eNodeB noise figure
         double bsNoiseFigure @unit(dBm) = default(5dBm);
-        // Cable Loss -->
+        // Cable loss
         double cableLoss @unit(dB) = default(2dB);
 
-        // If true enable the possibility to switch dinamically the LOS/NLOS pathloss computation -->
+        // Whether LOS/NLOS is drawn per link from the scenario's LOS probability; when false, it is fixed to fixedLos
         bool dynamicLos = default(false);
-        // If dynamic-los is false this parameter, if true, compute LOS pathloss otherwise compute NLOS pathloss -->
+        // LOS state of every link when dynamicLos is false: true = LOS, false = NLOS
         bool fixedLos = default(false);
-        // Enable/disable fading -->
+        // Enable/disable fading
         bool fading = default(true);
-        // Fading type (JAKES or RAYLEIGH) -->
+        // Fading type (JAKES or RAYLEIGH)
         string fadingType @enum(RAYLEIGH,JAKES) = default("JAKES");
-        // If jakes fading this parameter specify the number of path (tap channel) -->
+        // If Jakes fading, this parameter specifies the number of paths (tap channel)
         int numFadingPaths = default(6);
         double delayRms @unit(s) = default(363ns);
 
-        // if true, enables the inter-cell interference computation for UL and DL connections from background cells -->
+        // Whether interference from the other background cells is included in the SINR, in both UL and DL
         bool bgCellInterference = default(true);
-        // if true, enables the inter-cell interference computation for DL connections -->
+        // Whether interference from other base stations is included in the DL SINR
         bool downlinkInterference = default(true);
-        // if true, enables the interference computation for UL connections -->
+        // Whether interference from the UEs of other cells is included in the UL SINR
         bool uplinkInterference = default(true);
 }

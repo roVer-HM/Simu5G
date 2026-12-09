@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -11,11 +12,14 @@
 package simu5g.nodes;
 
 import inet.common.MessageDispatcher;
+import inet.linklayer.contract.IEthernetInterface;
 import inet.linklayer.ppp.PppInterface;
+import inet.node.base.ApplicationLayerNodeBase;
 import inet.transportlayer.udp.Udp;
-import inet.node.base.NetworkLayerNodeBase;
-import simu5g.corenetwork.gtp.GtpUser;
-import simu5g.corenetwork.trafficFlowFilter.TrafficFlowFilter;
+import simu5g.corenetwork.ethernetSessionBridge.EthernetSessionBridge;
+import simu5g.corenetwork.ndResponder.Ipv6NdResponder;
+import simu5g.corenetwork.userPlaneNodeControl.UserPlaneNodeControl;
+import simu5g.corenetwork.userPlaneRelay.UserPlaneRelay;
 
 //
 // Implements the 5G Core User Plane Function (UPF).
@@ -25,84 +29,101 @@ import simu5g.corenetwork.trafficFlowFilter.TrafficFlowFilter;
 // act like IP routers in the current version.
 // Allows the connection of mobile terminals to external data networks or other 5G network elements through GTP tunneling.
 //
-module Upf extends NetworkLayerNodeBase
+// The N6 interface toward the data network (dnPpp, on the dnPppg gate) belongs to this user
+// plane: it is not in the node's interface table, so the node's own network layer (the stack
+// of the core network) neither sees nor uses it, and the address configurator gives it no
+// address.
+//
+// The N6 Ethernet interface (dnEth, on the dnEthg gate, with hasEthernetBridge) is a port of
+// the ~EthernetSessionBridge (ethBridge), registered in the bridge's own interface table.
+//
+// The relay reaches the N6 interface, the ~EthernetSessionBridge (ethBridge) and the
+// ~Ipv6NdResponder (ndResponder) through the rd message dispatcher, by service (see ~GtpUser).
+//
+module Upf extends ApplicationLayerNodeBase
 {
     parameters:
-        @display("bgb=1348,1103;i=abstract/switch");
-        @figure[applicationLayer](type=rectangle; pos=250,6; size=1000,130; lineColor=#808080; cornerRadius=5; fillColor=#ffff00; fillOpacity=0.1);
-        @figure[applicationLayer.title](type=text; pos=1245,11; anchor=ne; text="application layer");
-        @figure[transportLayer](type=rectangle; pos=250,156; size=1000,130; fillColor=#ff0000; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
-        @figure[transportLayer.title](type=text; pos=1245,161; anchor=ne; text="transport layer");
+        @display("i=abstract/switch;bgb=1700,1125");
+        @figure[userPlane](type=rectangle; pos=1275,5; size=400,437; fillColor=#ff8000; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
+        @figure[userPlane.title](type=text; pos=1670,10; anchor=ne; text="user plane");
+        @figure[n6Interfaces](type=rectangle; pos=1275,458; size=400,660; fillColor=#00ffff; lineColor=#808080; cornerRadius=5; fillOpacity=0.1);
+        @figure[n6Interfaces.title](type=text; pos=1670,463; anchor=ne; text="N6 interfaces");
         @figure[submodules];
 
-        string nodeType = default("UPF");   // do NOT change!
+        string nodeType = default("UPF");   // Do NOT change!
         string gateway = default("");
+        bool hasNdResponder = default(false);  // Answer the IPv6 Neighbor Discovery of the UEs' sessions (needed when UEs run IPv6), see ~Ipv6NdResponder
+        bool hasEthernetBridge = default(false);  // Anchor Ethernet PDU sessions: the node's Ethernet bridge and N6 Ethernet link (dnEthg), see ~EthernetSessionBridge
         forwarding = default(true);
         multicastForwarding = default(false);
+        dnEth.interfaceTableModule = absPath(".ethBridge.interfaceTable");  // A port of the Ethernet session bridge, not an interface of the node's network layer
 
     gates:
-        // this gate is used for the UPF connected to the external data network
+        // This gate is used for the UPF connected to the external data network
         // it must be left unconnected for intermediate UPFs
-        inout filterGate @loose @labels(PppFrame-conn);
+        inout dnPppg @loose @labels(PppFrame-conn);
+        // The N6 Ethernet link of the Ethernet PDU sessions (with hasEthernetBridge)
+        inout dnEthg @loose @labels(EtherFrame-conn);
 
     submodules:
-        pppIf: PppInterface {
+        dnPpp: PppInterface {
             parameters:
-                @display("p=1150,1000");
+                interfaceTableModule = "";  // Not an interface of the node's network layer: the user plane's N6 end
+                displayStringTextFormat = "";
+                @display("p=1375,975");
         }
-        udp: Udp {
+        relay: UserPlaneRelay {
             parameters:
-                @display("p=375,200");
-        }
-        trafficFlowFilter: TrafficFlowFilter {
-            parameters:
-                @display("p=1250,80");
+                @display("p=1125,75");
                 ownerType = parent.nodeType;
-        }
-        gtp_user: GtpUser {
-            parameters:
-                @display("p=935,80");
                 gateway = parent.gateway;
         }
-        tn: MessageDispatcher {
+        rd: MessageDispatcher {
             parameters:
-                @display("p=750,300;b=1000,5,,,,1");
+                @display("p=1475,450;b=380,5,,,,1");
+                serviceMapping = {"ipv4": "dnPpp", "ipv6": "dnPpp"};  // The data network; the optional modules register their services
+                protocolMapping = {"ipv4": "relay", "ipv6": "relay", "ethernetmac": "relay"};
+                forwardServiceRegistration = false;
+                forwardProtocolRegistration = false;
         }
-        at: MessageDispatcher {
+        nodeControl: UserPlaneNodeControl {
             parameters:
-                @display("p=750,146;b=1000,5,,,,1");
+                @display("p=125,400;is=s");
+                nodeType = parent.nodeType;
+                gateway = parent.gateway;
+        }
+        ndResponder: Ipv6NdResponder if hasNdResponder {
+            parameters:
+                @display("p=1550,225");
+        }
+        ethBridge: EthernetSessionBridge if hasEthernetBridge {
+            parameters:
+                @display("p=1575,700");
+        }
+        dnEth: <default("LayeredEthernetInterface")> like IEthernetInterface if hasEthernetBridge {
+            parameters:
+                @display("p=1575,975");
         }
 
     connections:
 
-        gtp_user.socketOut --> at.in++;
-        gtp_user.socketIn <-- at.out++;
+        relay.socketOut --> at.in++;
+        relay.socketIn <-- at.out++;
 
-        pppIf.upperLayerOut --> trafficFlowFilter.internetFilterGateIn;
-        pppIf.upperLayerIn <-- gtp_user.pppGate;
+        relay.userDataOut --> { @display("m=h,v"); } --> rd.in++;
+        rd.out++ --> { @display("m=v,h"); } --> relay.userDataIn;
 
-        trafficFlowFilter.gtpUserGateOut --> gtp_user.trafficFlowFilterGate;
+        rd.out++ --> dnPpp.upperLayerIn;
+        dnPpp.upperLayerOut --> rd.in++;
 
-        // at dispatcher to transport layer connections
-        at.out++ --> udp.appIn;
-        at.in++ <-- udp.appOut;
+        rd.out++ --> ndResponder.in if hasNdResponder;
+        ndResponder.out --> rd.in++ if hasNdResponder;
 
-        // transport layer to tn dispatcher connections
-        udp.ipOut --> tn.in++;
-        udp.ipIn <-- tn.out++;
+        rd.out++ --> ethBridge.sessionIn if hasEthernetBridge;
+        ethBridge.sessionOut --> rd.in++ if hasEthernetBridge;
+        ethBridge.lowerLayerOut --> dnEth.upperLayerIn if hasEthernetBridge;
+        dnEth.upperLayerOut --> ethBridge.lowerLayerIn if hasEthernetBridge;
+        dnEth.phys <--> { @display("m=s"); } <--> dnEthg if hasEthernetBridge;
 
-        // tn dispatcher to network layer connections
-        tn.out++ --> ipv4.transportIn if hasIpv4;
-        tn.in++ <-- ipv4.transportOut if hasIpv4;
-
-        tn.out++ --> ipv6.transportIn if hasIpv6;
-        tn.in++ <-- ipv6.transportOut if hasIpv6;
-
-        tn.out++ --> generic.transportIn if hasGn;
-        tn.in++ <-- generic.transportOut if hasGn;
-
-        tn.out++ --> nl.in++;
-        tn.in++ <-- nl.out++;
-
-        pppIf.phys <--> filterGate;
+        dnPpp.phys <--> { @display("m=s"); } <--> dnPppg;
 }

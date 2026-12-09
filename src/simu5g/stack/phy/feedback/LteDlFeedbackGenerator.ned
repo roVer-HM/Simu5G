@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -21,28 +22,26 @@ simple LteDlFeedbackGenerator
 {
     parameters:
         @display("i=block/cogwheel");
+        bool isNr = default(false);            // True for the NR leg (set by NrNicUe on the nrDlFbGen submodule)
+        int macNodeId;                         // MacNodeId of the stack leg this generator belongs to (set by the NIC)
 
-        // can be ALLBANDS, PREFERRED, WIDEBAND
+        // Can be ALLBANDS, PREFERRED, WIDEBAND
         string feedbackType @enum(ALLBANDS,PREFERRED,WIDEBAND) = default("ALLBANDS");
 
-        // resource allocation type ("distributed" or "localized")
+        // Resource allocation type ("distributed" or "localized")
         string rbAllocationType @enum(distributed,localized) = default("localized");
 
-        // period for Periodic feedback in TTI
+        // Period for Periodic feedback in TTI
         int fbPeriod @unit(tti) = default(6tti);
 
-        // time interval between sensing and transmission in TTI
+        // Time interval between sensing and transmission in TTI
         int fbDelay @unit(tti) = default(1tti);
 
-        // true if we want to use also periodic feedback
+        // Whether periodic feedback is used in addition to aperiodic feedback
         bool usePeriodic = default(true);
 
-        // initial txMode (see LteCommon.h)
+        // Initial txMode (see LteCommon.h)
         string initialTxMode @enum(SINGLE_ANTENNA_PORT0,TRANSMIT_DIVERSITY) = default("SINGLE_ANTENNA_PORT0");
-
-        // Feedback Computation (warning: this should be compatible with
-        // the analogue model and Decider.
-        // xml feedbackComputation;
 
         string binderModule = default("binder");
         string phyModule = default("^.phy");

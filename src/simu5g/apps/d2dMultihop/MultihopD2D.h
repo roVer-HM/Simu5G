@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -23,7 +24,7 @@
 #include "simu5g/apps/d2dMultihop/statistics/MultihopD2DStatistics.h"
 #include "simu5g/apps/d2dMultihop/eventGenerator/EventGenerator.h"
 #include "simu5g/stack/mac/LteMacBase.h"
-#include "simu5g/stack/phy/LtePhyBase.h"
+#include "simu5g/stack/phy/PhyBase.h"
 
 namespace simu5g {
 
@@ -31,7 +32,7 @@ using namespace omnetpp;
 
 class EventGenerator;
 
-class MultihopD2D : public cSimpleModule
+class MultihopD2D : public cSimpleModule, public inet::UdpSocket::ICallback
 {
     static uint16_t numMultihopD2DApps;  // counter of apps (used for assigning the ids)
 
@@ -70,7 +71,7 @@ class MultihopD2D : public cSimpleModule
     cMessage *selfSender_ = nullptr;
 
     ModuleRefByPar<EventGenerator> eventGen_;          // reference to the eventGenerator
-    ModuleRefByPar<LtePhyBase> ltePhy_;                // reference to the LtePhy
+    ModuleRefByPar<PhyBase> ltePhy_;                // reference to the PHY module
     MacNodeId lteNodeId_;               // LTE Node Id
     MacNodeId lteCellId_;               // LTE Cell Id
 
@@ -105,6 +106,11 @@ class MultihopD2D : public cSimpleModule
     ~MultihopD2D() override;
 
     virtual void handleEvent(unsigned int eventId);
+
+    // UdpSocket::ICallback methods
+    void socketDataArrived(inet::UdpSocket *socket, inet::Packet *packet) override;
+    void socketErrorArrived(inet::UdpSocket *socket, inet::Indication *indication) override;
+    void socketClosed(inet::UdpSocket *socket) override;
 };
 
 } //namespace

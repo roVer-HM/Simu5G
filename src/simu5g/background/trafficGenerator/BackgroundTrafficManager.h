@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -19,7 +20,7 @@
 #include "simu5g/background/trafficGenerator/BackgroundTrafficManagerBase.h"
 #include "simu5g/background/trafficGenerator/generators/TrafficGeneratorBase.h"
 #include "simu5g/stack/mac/LteMacEnb.h"
-#include "simu5g/stack/phy/LtePhyEnb.h"
+#include "simu5g/stack/phy/PhyEnb.h"
 
 namespace simu5g {
 
@@ -27,7 +28,7 @@ using namespace omnetpp;
 
 class TrafficGeneratorBase;
 class LteMacEnb;
-class LteChannelModel;
+class ChannelModelBase;
 
 //
 // BackgroundTrafficManager
@@ -39,10 +40,10 @@ class BackgroundTrafficManager : public BackgroundTrafficManagerBase
     inet::ModuleRefByPar<LteMacEnb> mac_;
 
     // reference to phy module
-    inet::ModuleRefByPar<LtePhyEnb> phy_;
+    inet::ModuleRefByPar<PhyEnb> phy_;
 
     // reference to the channel model for the given carrier
-    LteChannelModel *channelModel_ = nullptr;
+    ChannelModelBase *channelModel_ = nullptr;
 
   protected:
     void initialize(int stage) override;

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -327,6 +328,18 @@ void DeviceApp::initialize(int stage) {
 
     cMessage *msg = new cMessage("connect");
     scheduleAt(simTime() + 0.0, msg);
+
+    WATCH(appState);
+    WATCH(ualcmpAddress);
+    WATCH(UalcmpMessage);
+    WATCH(ualcmpMessageBuffer);
+    WATCH(ueAppAddress);
+    WATCH(ueAppPort);
+    WATCH(appContextUri);
+    WATCH(mecAppEndPoint);
+    WATCH(appName);
+    WATCH(devAppIds);
+    WATCH(deviceAppIdCounter);
 }
 
 void DeviceApp::handleMessage(cMessage *msg)
@@ -531,6 +544,7 @@ void DeviceApp::socketFailure(inet::TcpSocket *socket, int code) {}
 
 void DeviceApp::finish()
 {
+    ueAppSocket_.destroy();
     if (ualcmpSocket_.getState() == inet::TcpSocket::CONNECTED)
         ualcmpSocket_.close();
 }

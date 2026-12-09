@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -29,6 +30,10 @@ simsignal_t MultihopD2DStatistics::d2dMultihopEventCompleteDeliveriesSignal_ = r
 
 void MultihopD2DStatistics::initialize(int stage)
 {
+    if (stage == inet::INITSTAGE_LOCAL) {
+        WATCH(eventDeliveryInfo_);
+        WATCH(eventTransmissionInfo_);
+    }
 }
 
 void MultihopD2DStatistics::recordNewBroadcast(unsigned int msgId, UeSet& destinations)

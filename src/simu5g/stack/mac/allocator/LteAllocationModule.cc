@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -19,6 +20,13 @@ using namespace inet;
 
 LteAllocationModule::LteAllocationModule(LteMacEnb *mac, Direction direction) : mac_(mac), dir_(direction)
 {
+    WATCH(usedInLastSlot_);
+    WATCH(totalRbsMatrix_);
+    WATCH(allocatedRbsMatrix_);
+    WATCH(freeRbsMatrix_);
+    WATCH(allocatedRbsUe_);
+    WATCH(allocatedRbsPerBand_);
+    WATCH(prevAllocatedRbsPerBand_);
 }
 
 void LteAllocationModule::init(const unsigned int resourceBlocks, const unsigned int bands)

@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -25,7 +26,7 @@ namespace simu5g {
 
 using namespace omnetpp;
 
-class VoipReceiver : public cSimpleModule
+class VoipReceiver : public cSimpleModule, public inet::UdpSocket::ICallback
 {
     inet::UdpSocket socket;
 
@@ -58,6 +59,8 @@ class VoipReceiver : public cSimpleModule
     static simsignal_t voipJitterSignal_;
     static simsignal_t voipReceivedThroughputSignal_;
 
+    unsigned int numPacketsRcvd_ = 0;
+
     void finish() override;
 
   protected:
@@ -65,8 +68,14 @@ class VoipReceiver : public cSimpleModule
     int numInitStages() const override { return inet::NUM_INIT_STAGES; }
     void initialize(int stage) override;
     void handleMessage(cMessage *msg) override;
+    void refreshDisplay() const override;
     double eModel(simtime_t delay, double loss);
     void playout(bool finish);
+
+    // UdpSocket::ICallback methods
+    void socketDataArrived(inet::UdpSocket *socket, inet::Packet *packet) override;
+    void socketErrorArrived(inet::UdpSocket *socket, inet::Indication *indication) override;
+    void socketClosed(inet::UdpSocket *socket) override;
 };
 
 } //namespace

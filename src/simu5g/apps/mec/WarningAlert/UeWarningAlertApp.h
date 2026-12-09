@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -42,7 +43,7 @@ using namespace omnetpp;
  * 4) send delete MEC app to the Device App
  */
 
-class UeWarningAlertApp : public cSimpleModule
+class UeWarningAlertApp : public cSimpleModule, public inet::UdpSocket::ICallback
 {
 
     //communication to device app and mec app
@@ -93,9 +94,14 @@ class UeWarningAlertApp : public cSimpleModule
     void sendMessageToMecApp();
     void sendStopMEWarningAlertApp();
 
-    void handleAckStartMEWarningAlertApp(cMessage *msg);
-    void handleInfoMEWarningAlertApp(cMessage *msg);
-    void handleAckStopMEWarningAlertApp(cMessage *msg);
+    void handleAckStartMEWarningAlertApp(inet::Packet *packet);
+    void handleInfoMEWarningAlertApp(inet::Packet *packet);
+    void handleAckStopMEWarningAlertApp(inet::Packet *packet);
+
+    // UdpSocket::ICallback methods
+    void socketDataArrived(inet::UdpSocket *socket, inet::Packet *packet) override;
+    void socketErrorArrived(inet::UdpSocket *socket, inet::Indication *indication) override;
+    void socketClosed(inet::UdpSocket *socket) override;
 };
 
 } //namespace

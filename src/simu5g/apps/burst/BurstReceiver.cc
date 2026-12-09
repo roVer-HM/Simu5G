@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -28,7 +29,10 @@ void BurstReceiver::initialize(int stage)
         if (port != -1) {
             socket.setOutputGate(gate("socketOut"));
             socket.bind(port);
+            socket.setCallback(this);
         }
+
+        WATCH(numReceived_);
     }
 }
 
@@ -37,8 +41,12 @@ void BurstReceiver::handleMessage(cMessage *msg)
     if (msg->isSelfMessage())
         return;
 
-    Packet *pPacket = check_and_cast<Packet *>(msg);
-    auto burstHeader = pPacket->popAtFront<BurstPacket>();
+    socket.processMessage(msg);
+}
+
+void BurstReceiver::socketDataArrived(UdpSocket *socket, Packet *packet)
+{
+    auto burstHeader = packet->popAtFront<BurstPacket>();
 
     numReceived_++;
 
@@ -48,7 +56,17 @@ void BurstReceiver::handleMessage(cMessage *msg)
     emit(burstPktDelaySignal_, delay);
     emit(burstRcvdPktSignal_, (long)burstHeader->getMsgId());
 
-    delete msg;
+    delete packet;
+}
+
+void BurstReceiver::socketErrorArrived(UdpSocket *socket, Indication *indication)
+{
+    EV_WARN << "Ignoring UDP error report " << indication->getName() << endl;
+    delete indication;
+}
+
+void BurstReceiver::socketClosed(UdpSocket *socket)
+{
 }
 
 } //namespace

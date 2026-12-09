@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -20,13 +21,12 @@ package simu5g.stack.mac;
 // Data Units (SDUs) with the Radio Link Control (RLC) layer, and MAC Protocol Data
 // Units (PDUs) with the physical layer.
 //
-simple LteMacBase like ILteMac
+module LteMacBase like ILteMac
 {
     parameters:
         @display("i=block/mac");
+        int macNodeId;               // MacNodeId of the stack leg this MAC belongs to (set by the NIC)
         string binderModule = default("binder");
-        string packetFlowObserverModule = default("^.packetFlowObserver"); // TODO or nrPacketFlowObserver
-
         //# Mac Queues
         int queueSize @unit(B) = default(2MiB);              // MAC Buffers queue size
 
@@ -35,37 +35,20 @@ simple LteMacBase like ILteMac
         //# H-ARQ
         int harqProcesses = default(8);
         int maxHarqRtx = default(3);
-        int harqFbEvaluationTimer = default(4);              // number of slots for sending back HARQ FB
+        int harqFbEvaluationTimer = default(4);              // Number of slots for sending back HARQ FB
 
         //# Statistics display (in GUI)
         bool statDisplay = default(false);
 
-        //#
         //# Statistics recording
-        //#
-        //# Note [Crownet]: Throughput calculation has been adpated to used packet events (required for inter-tx statistics)
         @signal[macDelayDl];
         @statistic[macDelayDl](title="Delay at the MAC layer UL"; unit="s"; source="macDelayDl"; record=mean,vector);
-        // [modifications for CrowNet:]
-        // @signal[macThroughputDl];
-        // @statistic[macThroughputDl](title="Throughput at the MAC layer DL"; unit="Bps"; source="macThroughputDl"; record=simu5g_rateavg);
-        @signal[macPacketDl](type=inet::Packet);
-        @statistic[macThroughputDl](title="Throughput at the MAC layer DL"; unit=bps; source="throughput(macPacketDl)"; record=mean);
+        @signal[macThroughputDl];
+        @statistic[macThroughputDl](title="Throughput at the MAC layer DL"; unit="Bps"; source="macThroughputDl"; record=simu5g_rateavg);
         @signal[macDelayUl];
         @statistic[macDelayUl](title="Delay at the MAC layer UL"; unit="s"; source="macDelayUl"; record=mean,vector);
-        // @signal[macThroughputUl];
-        // @statistic[macThroughputUl](title="Throughput at the MAC layer UL"; unit="Bps"; source="macThroughputUl"; record=simu5g_rateavg);
-        // @signal[macCellThroughputUl];
-        // @statistic[macCellThroughputUl](title="Cell Throughput at the MAC layer UL"; unit="Bps"; source="macCellThroughputUl"; record=simu5g_rateavg);
-        // @signal[macCellThroughputDl];
-        // @statistic[macCellThroughputDl](title="Cell Throughput at the MAC layer DL"; unit="Bps"; source="macCellThroughputDl"; record=simu5g_rateavg);
-        @signal[macPacketUl](type=inet::Packet);
-        @statistic[macThroughputUl](title="Throughput at the MAC layer UL"; unit=bps; source="throughput(macPacketUl)"; record=mean);
-        @signal[macCellPacketUl](type=inet::Packet);
-        @statistic[macCellThroughputUl](title="Cell Throughput at the MAC layer UL"; unit=bps; source="throughput(macCellPacketUl)"; record=mean);
-        @signal[macCellPacketDl](type=inet::Packet);
-        @statistic[macCellThroughputDl](title="Cell Throughput at the MAC layer DL"; unit=bps; source="throughput(macCellPacketDl)"; record=mean);
-        // [end of modifications for CrowNet]
+        @signal[macThroughputUl];
+        @statistic[macThroughputUl](title="Throughput at the MAC layer UL"; unit="Bps"; source="macThroughputUl"; record=simu5g_rateavg);
         @signal[macCellPacketLossDl];
         @statistic[macCellPacketLossDl](title="Mac Cell Packet Loss Dl"; unit=""; source="macCellPacketLossDl"; record=mean);
         @signal[macCellPacketLossUl];
@@ -78,8 +61,6 @@ simple LteMacBase like ILteMac
         @statistic[macBufferOverFlowDl](title="Mac buffer overflow as function of time"; unit="Byte/s"; source="macBufferOverFlowDl"; record=mean);
         @signal[macBufferOverFlowUl];
         @statistic[macBufferOverFlowUl](title="Mac buffer overflow as function of time"; unit="Byte/s"; source="macBufferOverFlowUl"; record=mean);
-        @signal[macBufferOverFlowD2D];
-        @statistic[macBufferOverFlowD2D](title="Mac buffer overflow as function of time"; unit="Byte/s"; source="macBufferOverFlowD2D"; record=mean);
         @signal[harqErrorRateUl];
         @statistic[harqErrorRateUl](title="Harq Error Rate Ul"; unit=""; source="harqErrorRateUl"; record=mean,vector);
         @signal[harqErrorRateDl];
@@ -112,20 +93,21 @@ simple LteMacBase like ILteMac
         @statistic[sentPacketToUpperLayer](source="sentPacketToUpperLayer"; record=count,"sum(packetBytes)","vector(packetBytes)"; interpolationmode=none);
         @signal[sentPacketToLowerLayer];
         @statistic[sentPacketToLowerLayer](source="sentPacketToLowerLayer"; record=count,"sum(packetBytes)","vector(packetBytes)"; interpolationmode=none);
+        @signal[macPduAcked];
+        @signal[macPduDiscarded];
+        @signal[rlcPduDiscarded];
+        @signal[grantSent];
+        @signal[ulMacPduArrived];
 
     gates:
-        //#
         //# Gates connecting RLC and MAC Layers
-        //#
 
-        input RLC_to_MAC;    // RLC to MAC
-        output MAC_to_RLC;    // MAC to RLC
+        input upperLayerIn;   // From RLC
+        output upperLayerOut;  // To RLC
 
-        //#
         //# Gates connecting MAC and PHY Layers
-        //#
 
-        input PHY_to_MAC;    // PHY to MAC
-        output MAC_to_PHY;    // MAC to PHY
+        input phyIn;    // From PHY
+        output phyOut;    // To PHY
 }
 

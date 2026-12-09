@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -49,7 +50,7 @@ simple MultihopD2D like IApp
         double maxBroadcastRadius @unit(m) = default(-1m);
         int ttl = default(3);
         double maxTransmissionDelay @unit("s") = default(0.01s);
-        double selfishProbability = default(0.0);  // probability that the app does not relay the received message
+        double selfishProbability = default(0.0);  // Probability that the app does not relay the received message
         string eventGeneratorModule = default("eventGenerator");
         string multihopD2DStatisticsModule = default("d2dMultihopStatistics");
 
@@ -63,7 +64,7 @@ simple MultihopD2D like IApp
         string lteMacModule = default("^.cellularNic.mac");
         string ltePhyModule = default("^.cellularNic.phy");
 
-        int tos = default(-1); // if not -1, set the Type Of Service (IPv4) / Traffic Class (IPv6) field of sent packets to this value
+        int tos = default(-1); // If not -1, set the Type of Service (IPv4) / Traffic Class (IPv6) field of sent packets to this value
 
         //# Statistics
         @signal[d2dMultihopGeneratedMsg];

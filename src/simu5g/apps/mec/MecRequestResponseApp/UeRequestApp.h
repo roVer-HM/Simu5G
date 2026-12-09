@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -29,7 +30,7 @@ enum {
     UEAPP_ACK_STOP  = 3,
 };
 
-class UeRequestApp : public cSimpleModule
+class UeRequestApp : public cSimpleModule, public inet::UdpSocket::ICallback
 {
     //communication to device app and mec app
     inet::UdpSocket socket;
@@ -85,16 +86,20 @@ class UeRequestApp : public cSimpleModule
     // --- Functions to interact with the DeviceApp --- //
     void sendStartMecRequestApp();
     void sendStopMecRequestApp();
-    void handleStopApp(cMessage *msg);
     void sendStopApp();
 
-    void handleAckStartMecRequestApp(cMessage *msg);
-    void handleAckStopMecRequestApp(cMessage *msg);
+    void handleAckStartMecRequestApp(inet::Packet *packet);
+    void handleAckStopMecRequestApp(inet::Packet *packet);
+    void handleStopApp(inet::Packet *packet);
 
     // --- Functions to interact with the MecPlatooningApp --- //
     void sendRequest();
-    void recvResponse(cMessage *msg);
+    void recvResponse(inet::Packet *packet);
 
+    // UdpSocket::ICallback methods
+    void socketDataArrived(inet::UdpSocket *socket, inet::Packet *packet) override;
+    void socketErrorArrived(inet::UdpSocket *socket, inet::Indication *indication) override;
+    void socketClosed(inet::UdpSocket *socket) override;
 };
 
 } //namespace

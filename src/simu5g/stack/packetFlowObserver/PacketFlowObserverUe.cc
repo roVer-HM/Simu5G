@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -11,9 +12,9 @@
 
 #include "PacketFlowObserverUe.h"
 #include "simu5g/stack/mac/LteMacBase.h"
-#include "simu5g/stack/pdcp/LtePdcp.h"
 #include "simu5g/stack/rlc/LteRlcDefs.h"
 #include "simu5g/stack/rlc/packet/LteRlcPdu_m.h"
+#include "simu5g/stack/rlc/um/NrRlcUmDataPdu.h"
 #include "simu5g/stack/rlc/packet/PdcpTrackingTag_m.h"
 #include "simu5g/stack/mac/packet/LteMacPdu.h"
 #include "simu5g/common/LteCommon.h"
@@ -23,25 +24,38 @@
 
 namespace simu5g {
 
+// NR-SO MAC SDUs carry a single SDU/segment keyed by the PDCP SN (snoMainPacket) and
+// (for complete SDUs) no RLC SN, so the observer tracks them by snoMainPacket. Returns
+// that key for an SO PDU, or the RLC SN for an LTE-FI PDU.
+static unsigned int observerRlcKey(const inet::Ptr<const LteRlcDataPdu>& chunk)
+{
+    if (auto nr = inet::dynamicPtrCast<const NrRlcUmDataPdu>(chunk))
+        return nr->getSnoMainPacket();
+    return chunk->getPduSequenceNumber();
+}
+
 Define_Module(PacketFlowObserverUe);
 
 
 void PacketFlowObserverUe::initialize(int stage)
 {
+    PacketFlowObserverBase::initialize(stage);
+
     if (stage == inet::INITSTAGE_LOCAL) {
-        PacketFlowObserverBase::initialize(stage);
+        WATCH(connectionMap_);
+        WATCH(pdcpDelay);
     }
 }
 
-bool PacketFlowObserverUe::hasLcid(LogicalCid lcid)
+bool PacketFlowObserverUe::hasDrbId(DrbKey drbKey)
 {
-    return connectionMap_.find(lcid) != connectionMap_.end();
+    return connectionMap_.find(drbKey) != connectionMap_.end();
 }
 
-void PacketFlowObserverUe::initLcid(LogicalCid lcid, MacNodeId nodeId)
+void PacketFlowObserverUe::initDrbId(DrbKey drbKey, MacNodeId nodeId)
 {
-    if (connectionMap_.find(lcid) != connectionMap_.end())
-        throw cRuntimeError("%s::initLcid - Logical CID %d already present", pfmType.c_str(), lcid);
+    if (connectionMap_.find(drbKey) != connectionMap_.end())
+        throw cRuntimeError("%s::initDrbId - DRB %s already present", pfmType.c_str(), drbKey.str().c_str());
 
     // init new descriptor
     StatusDescriptor newDesc;
@@ -52,16 +66,16 @@ void PacketFlowObserverUe::initLcid(LogicalCid lcid, MacNodeId nodeId)
     newDesc.macSdusPerPdu_.clear();
     newDesc.macPduPerProcess_.resize(harqProcesses_, 0);
 
-    connectionMap_[lcid] = newDesc;
-    EV_FATAL << NOW << "node id " << nodeId << " " << pfmType << "::initLcid - initialized lcid " << lcid << endl;
+    connectionMap_[drbKey] = newDesc;
+    EV_FATAL << NOW << "node id " << nodeId << " " << pfmType << "::initDrbId - initialized drbKey " << drbKey << endl;
 }
 
-void PacketFlowObserverUe::clearLcid(LogicalCid lcid)
+void PacketFlowObserverUe::clearDrbId(DrbKey drbKey)
 {
-    ConnectionMap::iterator it = connectionMap_.find(lcid);
+    ConnectionMap::iterator it = connectionMap_.find(drbKey);
     if (it == connectionMap_.end()) {
         // this may occur after a handover, when data structures are cleared
-        EV_FATAL << NOW << " " << pfmType << "::clearLcid - Logical CID " << lcid << " not present." << endl;
+        EV_FATAL << NOW << " " << pfmType << "::clearDrbId - DRB ID " << drbKey << " not present." << endl;
         return;
     }
 
@@ -74,18 +88,18 @@ void PacketFlowObserverUe::clearLcid(LogicalCid lcid)
     for (int i = 0; i < harqProcesses_; i++)
         desc->macPduPerProcess_[i] = 0;
 
-    EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::clearLcid - cleared data structures for lcid " << lcid << endl;
+    EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::clearDrbId - cleared data structures for drbKey " << drbKey << endl;
 }
 
-void PacketFlowObserverUe::clearAllLcid()
+void PacketFlowObserverUe::clearAllDrbIds()
 {
     connectionMap_.clear();
-    EV_FATAL << NOW << " " << pfmType << "::clearAllLcid - cleared data structures for all lcids " << endl;
+    EV_FATAL << NOW << " " << pfmType << "::clearAllDrbIds - cleared data structures for all drbIds " << endl;
 }
 
 void PacketFlowObserverUe::clearStats()
 {
-    clearAllLcid();
+    clearAllDrbIds();
     resetDelayCounter();
     resetDiscardCounter();
 }
@@ -114,10 +128,10 @@ void PacketFlowObserverUe::insertPdcpSdu(inet::Packet *pdcpPkt)
 {
     EV << pfmType << "::insertPdcpSdu" << endl;
     auto lteInfo = pdcpPkt->getTagForUpdate<FlowControlInfo>();
-    LogicalCid lcid = lteInfo->getLcid();
+    DrbKey drbKey = ctrlInfoToTxDrbKey(lteInfo.get());
 
-    if (connectionMap_.find(lcid) == connectionMap_.end())
-        initLcid(lcid, lteInfo->getSourceId());
+    if (connectionMap_.find(drbKey) == connectionMap_.end())
+        initDrbId(drbKey, lteInfo->getSourceId());
 
     // Extract sequence number from PDCP header
     auto pdcpHeader = pdcpPkt->peekAtFront<LtePdcpHeader>();
@@ -125,11 +139,10 @@ void PacketFlowObserverUe::insertPdcpSdu(inet::Packet *pdcpPkt)
     int64_t pdcpSize = pdcpPkt->getByteLength();
     simtime_t arrivalTime = simTime();
 
-    ConnectionMap::iterator cit = connectionMap_.find(lcid);
+    ConnectionMap::iterator cit = connectionMap_.find(drbKey);
     if (cit == connectionMap_.end()) {
-        // this may occur after a handover, when data structures are cleared
-        // EV_FATAL << NOW << "node id "<< desc->nodeId_-1025 << " " << pfmType <<"::insertRlcPdu - Logical CID " << lcid << " not present." << endl;
-        throw cRuntimeError("%s::insertPdcpSdu - Logical CID %d not present. It must be initialized before", pfmType.c_str(), lcid);
+        // this may occur after a handover (when data structures are cleared),
+        // or when the observer receives signals from the other RLC stack in DC scenarios
         return;
     }
 
@@ -139,15 +152,15 @@ void PacketFlowObserverUe::insertPdcpSdu(inet::Packet *pdcpPkt)
     initPdcpStatus(desc, pdcpSno, pdcpSize, arrivalTime);
     pktDiscardCounterTotal_.total += 1;
 
-    EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::insertPdcpSdu - PDCP status for PDCP PDU SN " << pdcpSno << " added. Logical cid " << lcid << endl;
+    EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::insertPdcpSdu - PDCP status for PDCP PDU SN " << pdcpSno << " added. DRB ID " << drbKey << endl;
 }
 
-void PacketFlowObserverUe::insertRlcPdu(LogicalCid lcid, const inet::Ptr<LteRlcUmDataPdu> rlcPdu, RlcBurstStatus status)
+void PacketFlowObserverUe::insertRlcPdu(DrbKey drbKey, const LteRlcUmDataPdu *rlcPdu, RlcBurstStatus status)
 {
-    ConnectionMap::iterator cit = connectionMap_.find(lcid);
+    ConnectionMap::iterator cit = connectionMap_.find(drbKey);
     if (cit == connectionMap_.end()) {
-        // this may occur after a handover, when data structures are cleared
-        throw cRuntimeError("%s::insertRlcPdu - Logical CID %d not present. It must be initialized before", pfmType.c_str(), lcid);
+        // this may occur after a handover (when data structures are cleared),
+        // or when the observer receives signals from the other RLC stack in DC scenarios
         return;
     }
 
@@ -157,8 +170,8 @@ void PacketFlowObserverUe::insertRlcPdu(LogicalCid lcid, const inet::Ptr<LteRlcU
     unsigned int rlcSno = rlcPdu->getPduSequenceNumber();
 
     if (desc->rlcSdusPerPdu_.find(rlcSno) != desc->rlcSdusPerPdu_.end())
-        throw cRuntimeError("%s::insertRlcPdu - RLC PDU SN %d already present for logical CID %d", pfmType.c_str(), rlcSno, lcid);
-    EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::insertRlcPdu - Logical CID " << lcid << endl;
+        throw cRuntimeError("%s::insertRlcPdu - RLC PDU SN %d already present for DRB %s", pfmType.c_str(), rlcSno, drbKey.str().c_str());
+    EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::insertRlcPdu - DRB ID " << drbKey << endl;
 
     FramingInfo fi = rlcPdu->getFramingInfo();
     for (size_t idx = 0; idx < rlcPdu->getNumSdu(); ++idx) {
@@ -194,31 +207,30 @@ void PacketFlowObserverUe::insertRlcPdu(LogicalCid lcid, const inet::Ptr<LteRlcU
             pit->second.hasArrivedAll = true;
         }
 
-        EV_FATAL << NOW << " " << pfmType << "::insertRlcPdu - lcid[" << lcid << "], insert PDCP PDU " << pdcpSno << " in RLC PDU " << rlcSno << endl;
+        EV_FATAL << NOW << " " << pfmType << "::insertRlcPdu - drbKey[" << drbKey << "], insert PDCP PDU " << pdcpSno << " in RLC PDU " << rlcSno << endl;
     }
     EV << "size:" << desc->rlcSdusPerPdu_[rlcSno].size() << endl;
 }
 
-void PacketFlowObserverUe::discardRlcPdu(LogicalCid lcid, unsigned int rlcSno, bool fromMac)
+void PacketFlowObserverUe::discardRlcPdu(DrbKey drbKey, unsigned int rlcSno, bool fromMac)
 {
-    ConnectionMap::iterator cit = connectionMap_.find(lcid);
+    ConnectionMap::iterator cit = connectionMap_.find(drbKey);
     if (cit == connectionMap_.end()) {
-        // this may occur after a handover, when data structures are cleared
-        throw cRuntimeError("%s::discardRlcPdu - Logical CID %d not present. It must be initialized before", pfmType.c_str(), lcid);
+        throw cRuntimeError("%s::discardRlcPdu - DRB %s not present. It must be initialized before", pfmType.c_str(), drbKey.str().c_str());
         return;
     }
 
     // get the descriptor for this connection
     StatusDescriptor *desc = &cit->second;
     if (desc->rlcSdusPerPdu_.find(rlcSno) == desc->rlcSdusPerPdu_.end())
-        throw cRuntimeError("%s::discardRlcPdu - RLC PDU SN %d not present for logical CID %d", pfmType.c_str(), rlcSno, lcid);
+        return; // NR-SO discards carry rlcSno=0 (complete SDUs have no per-PDU SN); not tracked, skip
 
     // get the PDCP SDUs fragmented in this RLC PDU
     SequenceNumberSet pdcpSnoSet = desc->rlcSdusPerPdu_.find(rlcSno)->second;
     for (const auto& pdcpSno : pdcpSnoSet) {
         auto rit = desc->rlcPdusPerSdu_.find(pdcpSno);
         if (rit == desc->rlcPdusPerSdu_.end())
-            throw cRuntimeError("%s::discardRlcPdu - PdcpStatus for PDCP sno [%d] with lcid [%d] not present, this should not happen", pfmType.c_str(), pdcpSno, lcid);
+            throw cRuntimeError("%s::discardRlcPdu - PdcpStatus for PDCP sno [%d] with drbKey [%s] not present, this should not happen", pfmType.c_str(), pdcpSno, drbKey.str().c_str());
 
         // remove the RLC PDUs that contains a fragment of this pdcpSno
         rit->second.erase(rlcSno);
@@ -241,7 +253,7 @@ void PacketFlowObserverUe::discardRlcPdu(LogicalCid lcid, unsigned int rlcSno, b
         // compliant with ETSI 136 314 at 4.1.5.1
 
         if (rit->second.empty() && pit->second.hasArrivedAll && !pit->second.discardedAtMac && !pit->second.sentOverTheAir) {
-            EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::discardRlcPdu - lcid[" << lcid << "], discarded PDCP PDU " << pdcpSno << " in RLC PDU " << rlcSno << endl;
+            EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::discardRlcPdu - drbKey[" << drbKey << "], discarded PDCP PDU " << pdcpSno << " in RLC PDU " << rlcSno << endl;
             pktDiscardCounterTotal_.discarded += 1;
         }
         // if the pdcp was entire and the set of rlc is empty, discard it
@@ -253,65 +265,61 @@ void PacketFlowObserverUe::discardRlcPdu(LogicalCid lcid, unsigned int rlcSno, b
     desc->rlcSdusPerPdu_.erase(rlcSno);
 }
 
-void PacketFlowObserverUe::insertMacPdu(inet::Ptr<const LteMacPdu> macPdu)
+void PacketFlowObserverUe::ensureMacPduMapping(MacNodeId peerId, const LteMacPdu *macPdu)
 {
-    EV << pfmType << "::insertMacPdu" << endl;
-
-    /*
-     * retrieve the macPduId and the Lcid
-     */
     int macPduId = macPdu->getId();
     int len = macPdu->getSduArraySize();
     if (len == 0)
-        throw cRuntimeError("%s::macPduArrived - macPdu has no Rlc pdu! This should not happen", pfmType.c_str());
+        return; // BSR-only MAC PDU, nothing to track
     for (int i = 0; i < len; ++i) {
-        auto rlcPdu = macPdu->getSdu(i);
-        LogicalCid lcid = macPdu->getLcid(i);
+        // MAC's LCID maps 1:1 to the DRB ID, scoped by the HARQ peer (MAC-PDU SDUs
+        // carry no tags: LteMacPdu::pushSdu clears them)
+        DrbKey drbKey = DrbKey(peerId, DrbId(num(macPdu->getLcid(i))));
 
-        ConnectionMap::iterator cit = connectionMap_.find(lcid);
-        if (cit == connectionMap_.end()) {
-            // this may occur after a handover, when data structures are cleared
-            throw cRuntimeError("%s::insertMacPdu - Logical CID %d not present. It must be initialized before", pfmType.c_str(), lcid);
-        }
+        ConnectionMap::iterator cit = connectionMap_.find(drbKey);
+        if (cit == connectionMap_.end())
+            throw cRuntimeError("%s::ensureMacPduMapping - DRB %s not present", pfmType.c_str(), drbKey.str().c_str());
 
-        // get the descriptor for this connection
         StatusDescriptor *desc = &cit->second;
         if (desc->macSdusPerPdu_.find(macPduId) != desc->macSdusPerPdu_.end())
-            throw cRuntimeError("%s::insertMacPdu - MAC PDU ID %d already present for logical CID %d", pfmType.c_str(), macPduId, lcid);
+            continue; // already mapped
 
-        auto macSdu = macPdu->getSdu(i).peekAtFront<LteRlcUmDataPdu>();
-        unsigned int rlcSno = macSdu->getPduSequenceNumber();
+        auto macSdu = macPdu->getSdu(i).peekAtFront<LteRlcDataPdu>();
+        unsigned int rlcSno = observerRlcKey(macSdu);
 
-        EV << "ALE LCID: " << macPdu->getLcid(i) << endl;
+        auto tit = desc->rlcSdusPerPdu_.find(rlcSno);
+        if (tit == desc->rlcSdusPerPdu_.end()) {
+            // NR-SO PDUs carry no rlcPduCreated signal; build the per-SDU tracking on
+            // demand keyed by the PDCP SN (= rlcSno for SO). LTE-FI PDUs must already
+            // be present (inserted via rlcPduCreated), so a miss is a real error.
+            if (inet::dynamicPtrCast<const NrRlcUmDataPdu>(macSdu) != nullptr) {
+                auto pit = desc->pdcpStatus_.find(rlcSno);
+                if (pit == desc->pdcpStatus_.end())
+                    continue; // PDCP SDU no longer tracked (delivered/discarded) - skip
+                desc->rlcSdusPerPdu_[rlcSno].insert(rlcSno);
+                desc->rlcPdusPerSdu_[rlcSno].insert(rlcSno);
+                pit->second.hasArrivedAll = true;
+                tit = desc->rlcSdusPerPdu_.find(rlcSno);
+            }
+            else
+                throw cRuntimeError("%s::ensureMacPduMapping - RLC PDU ID %d not present in the status descriptor of drbKey %s", pfmType.c_str(), rlcSno, drbKey.str().c_str());
+        }
 
-        EV << "MAC pdu: " << macPduId << " has RLC pdu: " << rlcSno << endl;
-
-        // ??????
-        // record the association RLC PDU - MAC PDU only if the RLC PDU contains at least one entire SDU
-        // the condition holds if the RLC PDU SN is stored in the data structure rlcSdusPerPdu_
-
-        std::map<unsigned int, SequenceNumberSet>::iterator tit = desc->rlcSdusPerPdu_.find(rlcSno);
-        if (tit == desc->rlcSdusPerPdu_.end())
-            throw cRuntimeError("%s::insertMacPdu - RLC PDU ID %d not present in the status descriptor of lcid %d ", pfmType.c_str(), rlcSno, lcid);
-
-        // store the MAC SDUs (RLC PDUs) included in the MAC PDU
         desc->macSdusPerPdu_[macPduId].insert(rlcSno);
-        EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::insertMacPdu - lcid[" << lcid << "], insert RLC PDU " << rlcSno << " in MAC PDU " << macPduId << endl;
 
-        // set the pdcp pdus related to this RLC as sent over the air since this method is called after the MAC ID
-        // has been inserted in the HARQBuffer
         SequenceNumberSet pdcpSet = tit->second;
         for (auto pdcpSno : pdcpSet) {
             auto sdit = desc->pdcpStatus_.find(pdcpSno);
-            if (sdit == desc->pdcpStatus_.end())
-                throw cRuntimeError("%s::insertMacPdu - PdcpStatus for PDCP sno [%d] not present, this should not happen", pfmType.c_str(), pdcpSno);
-            sdit->second.sentOverTheAir = true;
+            if (sdit != desc->pdcpStatus_.end())
+                sdit->second.sentOverTheAir = true;
         }
     }
 }
 
-void PacketFlowObserverUe::macPduArrived(inet::Ptr<const LteMacPdu> macPdu)
+void PacketFlowObserverUe::macPduArrived(MacNodeId peerId, const LteMacPdu *macPdu)
 {
+    ensureMacPduMapping(peerId, macPdu);
+
     EV << pfmType << "::macPduArrived" << endl;
     /*
      * retrieve the macPduId and the Lcid
@@ -319,22 +327,21 @@ void PacketFlowObserverUe::macPduArrived(inet::Ptr<const LteMacPdu> macPdu)
     int macPduId = macPdu->getId();
     int len = macPdu->getSduArraySize();
     if (len == 0)
-        throw cRuntimeError("%s::macPduArrived - macPdu has no Rlc pdu! This, here, should not happen", pfmType.c_str());
+        return; // BSR-only MAC PDU, nothing to track
     for (int i = 0; i < len; ++i) {
         auto rlcPdu = macPdu->getSdu(i);
-        int lcid = macPdu->getLcid(i);
+        DrbKey drbKey = DrbKey(peerId, DrbId(num(macPdu->getLcid(i))));  // MAC's LCID maps 1:1 to DRB ID
 
-        std::map<LogicalCid, StatusDescriptor>::iterator cit = connectionMap_.find(lcid);
+        ConnectionMap::iterator cit = connectionMap_.find(drbKey);
         if (cit == connectionMap_.end()) {
-            // this may occur after a handover, when data structures are cleared
-            throw cRuntimeError("%s::macPduArrived - Logical CID %d not present. It must be initialized before", pfmType.c_str(), lcid);
+            throw cRuntimeError("%s::macPduArrived - DRB %s not present. It must be initialized before", pfmType.c_str(), drbKey.str().c_str());
         }
 
         // get the descriptor for this connection
         StatusDescriptor *desc = &cit->second;
 
         EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::macPduArrived - Get MAC PDU ID [" << macPduId << "], which contains:" << endl;
-        EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::macPduArrived - MAC PDU " << macPduId << " of lcid " << lcid << " arrived." << endl;
+        EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::macPduArrived - MAC PDU " << macPduId << " of drbKey " << drbKey << " arrived." << endl;
 
         // === STEP 1 ==================================================== //
         // === recover the set of RLC PDU SN from the above MAC PDU ID === //
@@ -345,14 +352,14 @@ void PacketFlowObserverUe::macPduArrived(inet::Ptr<const LteMacPdu> macPdu)
 
         std::map<unsigned int, SequenceNumberSet>::iterator mit = desc->macSdusPerPdu_.find(macPduId);
         if (mit == desc->macSdusPerPdu_.end())
-            throw cRuntimeError("%s::macPduArrived - MAC PDU ID %d not present for logical CID %d", pfmType.c_str(), macPduId, lcid);
+            continue; // no tracked SDUs from this MAC PDU on this DRB (e.g. untracked SO segments)
         SequenceNumberSet rlcSnoSet = mit->second;
 
-        auto macSdu = rlcPdu.peekAtFront<LteRlcUmDataPdu>();
-        unsigned int rlcSno = macSdu->getPduSequenceNumber();
+        auto macSdu = rlcPdu.peekAtFront<LteRlcDataPdu>();
+        unsigned int rlcSno = observerRlcKey(macSdu);
 
         if (rlcSnoSet.find(rlcSno) == rlcSnoSet.end())
-            throw cRuntimeError("%s::macPduArrived - RLC sno [%d] not present in rlcSnoSet structure for MAC PDU ID %d not present for logical CID %d", pfmType.c_str(), rlcSno, macPduId, lcid);
+            continue; // SO: this PDCP SN was already completed/erased - skip
 
         // === STEP 2 ========================================================== //
         // === for each RLC PDU SN, recover the set of RLC SDU (PDCP PDU) SN === //
@@ -363,7 +370,7 @@ void PacketFlowObserverUe::macPduArrived(inet::Ptr<const LteMacPdu> macPdu)
 
             std::map<unsigned int, SequenceNumberSet>::iterator nit = desc->rlcSdusPerPdu_.find(rlcPduSno);
             if (nit == desc->rlcSdusPerPdu_.end())
-                throw cRuntimeError("%s::macPduArrived - RLC PDU SN %d not present for logical CID %d", pfmType.c_str(), rlcPduSno, lcid);
+                continue; // SO: entry already erased on completion - skip
             SequenceNumberSet pdcpSnoSet = nit->second;
 
             // === STEP 3 ============================================================================ //
@@ -379,20 +386,20 @@ void PacketFlowObserverUe::macPduArrived(inet::Ptr<const LteMacPdu> macPdu)
 
                 std::map<unsigned int, SequenceNumberSet>::iterator oit = desc->rlcPdusPerSdu_.find(pdcpPduSno);
                 if (oit == desc->rlcPdusPerSdu_.end())
-                    throw cRuntimeError("%s::macPduArrived - PDCP PDU SN %d not present for logical CID %d", pfmType.c_str(), pdcpPduSno, lcid);
+                    continue; // SO: PDCP SDU already completed/erased - skip
 
                 // oit->second is the set of RLC PDU in which the PDCP PDU is contained
 
                 // the RLC PDU SN must be present in the set
                 if (oit->second.find(rlcPduSno) == oit->second.end())
-                    throw cRuntimeError("%s::macPduArrived - RLC PDU SN %d not present in the set of PDCP PDU SN %d for logical CID %d", pfmType.c_str(), pdcpPduSno, rlcPduSno, lcid);
+                    continue; // SO: already removed - skip
 
                 // the RLC PDU has been sent, so erase it from the set
                 oit->second.erase(rlcPduSno);
 
                 std::map<unsigned int, PdcpStatus>::iterator pit = desc->pdcpStatus_.find(pdcpPduSno);
                 if (pit == desc->pdcpStatus_.end())
-                    throw cRuntimeError("%s::macPduArrived - PdcpStatus for PDCP sno [%d] not present for lcid [%d], this should not happen", pfmType.c_str(), pdcpPduSno, lcid);
+                    continue; // SO: PDCP status already erased on completion - skip
 
                 // check whether the set is now empty
                 if (desc->rlcPdusPerSdu_[pdcpPduSno].empty()) {
@@ -405,7 +412,7 @@ void PacketFlowObserverUe::macPduArrived(inet::Ptr<const LteMacPdu> macPdu)
                         pdcpDelay.time += time;
                         pdcpDelay.pktCount += 1;
 
-                        EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::macPduArrived - PDCP PDU " << pdcpPduSno << " of lcid " << lcid << " acknowledged. Delay time: " << time << "s" << endl;
+                        EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::macPduArrived - PDCP PDU " << pdcpPduSno << " of drbKey " << drbKey << " acknowledged. Delay time: " << time << "s" << endl;
 
                         // remove pdcp status
                         oit->second.clear();
@@ -420,24 +427,24 @@ void PacketFlowObserverUe::macPduArrived(inet::Ptr<const LteMacPdu> macPdu)
     }
 }
 
-void PacketFlowObserverUe::discardMacPdu(const inet::Ptr<const LteMacPdu> macPdu)
+void PacketFlowObserverUe::discardMacPdu(MacNodeId peerId, const LteMacPdu *macPdu)
 {
+    ensureMacPduMapping(peerId, macPdu);
+
     /*
      * retrieve the macPduId and the Lcid
      */
     int macPduId = macPdu->getId();
     int len = macPdu->getSduArraySize();
     if (len == 0)
-        throw cRuntimeError("%s::macPduArrived - macPdu has no Rlc pdu! This, here, should not happen", pfmType.c_str());
+        return; // BSR-only MAC PDU, nothing to track
     for (int i = 0; i < len; ++i) {
         auto rlcPdu = macPdu->getSdu(i);
-        auto lteInfo = rlcPdu.getTag<FlowControlInfo>();
-        int lcid = lteInfo->getLcid();
+        DrbKey drbKey = DrbKey(peerId, DrbId(num(macPdu->getLcid(i))));  // MAC's LCID maps 1:1 to DRB ID
 
-        auto cit = connectionMap_.find(lcid);
+        auto cit = connectionMap_.find(drbKey);
         if (cit == connectionMap_.end()) {
-            // this may occur after a handover, when data structures are cleared
-            throw cRuntimeError("%s::discardMacPdu - Logical CID %d not present. It must be initialized before", pfmType.c_str(), lcid);
+            throw cRuntimeError("%s::discardMacPdu - DRB %s not present. It must be initialized before", pfmType.c_str(), drbKey.str().c_str());
             return;
         }
 
@@ -445,7 +452,7 @@ void PacketFlowObserverUe::discardMacPdu(const inet::Ptr<const LteMacPdu> macPdu
         StatusDescriptor *desc = &cit->second;
 
         EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::discardMacPdu - Get MAC PDU ID [" << macPduId << "], which contains:" << endl;
-        EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::discardMacPdu - MAC PDU " << macPduId << " of lcid " << lcid << " arrived." << endl;
+        EV_FATAL << NOW << "node id " << num(desc->nodeId_) - 1025 << " " << pfmType << "::discardMacPdu - MAC PDU " << macPduId << " of drbKey " << drbKey << " arrived." << endl;
 
         // === STEP 1 ==================================================== //
         // === recover the set of RLC PDU SN from the above MAC PDU ID === //
@@ -457,20 +464,20 @@ void PacketFlowObserverUe::discardMacPdu(const inet::Ptr<const LteMacPdu> macPdu
 
         auto mit = desc->macSdusPerPdu_.find(macPduId);
         if (mit == desc->macSdusPerPdu_.end())
-            throw cRuntimeError("%s::discardMacPdu - MAC PDU ID %d not present for logical CID %d", pfmType.c_str(), macPduId, lcid);
+            continue; // no tracked SDUs from this MAC PDU on this DRB (e.g. untracked SO segments)
         SequenceNumberSet rlcSnoSet = mit->second;
 
-        auto macSdu = rlcPdu.peekAtFront<LteRlcUmDataPdu>();
-        unsigned int rlcSno = macSdu->getPduSequenceNumber();
+        auto macSdu = rlcPdu.peekAtFront<LteRlcDataPdu>();
+        unsigned int rlcSno = observerRlcKey(macSdu);
 
         if (rlcSnoSet.find(rlcSno) == rlcSnoSet.end())
-            throw cRuntimeError("%s::macPduArrived - RLC sno [%d] not present in rlcSnoSet structure for MAC PDU ID %d not present for logical CID %d", pfmType.c_str(), rlcSno, macPduId, lcid);
+            continue; // SO: this PDCP SN was already completed/erased - skip
 
         // === STEP 2 ========================================================== //
         // === for each RLC PDU SN, recover the set of RLC SDU (PDCP PDU) SN === //
 
         for (const auto& rlcSno : rlcSnoSet) {
-            discardRlcPdu(lcid, rlcSno, true);
+            discardRlcPdu(drbKey, rlcSno, true);
         }
 
         mit->second.clear();

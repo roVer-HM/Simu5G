@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -19,12 +20,22 @@ import simu5g.apps.d2dMultihop.eventGenerator.EventGenerator;
 import simu5g.apps.d2dMultihop.statistics.MultihopD2DStatistics;
 import simu5g.common.binder.Binder;
 import simu5g.common.carrierAggregation.CarrierAggregation;
+import simu5g.corenetwork.bearerConfigurator.BearerConfigurator;
+import simu5g.corenetwork.coreControl.CoreControl;
 import simu5g.nodes.PgwStandard;
 import simu5g.nodes.LteUe;
 import simu5g.nodes.eNodeB;
+import simu5g.stack.d2d.binder.D2dBinder;
 import simu5g.world.radio.LteChannelControl;
 
 
+//
+// Five ~eNodeB cells, each reaching the EPC ~PgwStandard through a router of its
+// own, with a further router and a server behind the core. There are no X2
+// links. numUe1 to numUe5 ~LteUe terminals attach per cell, and an
+// ~EventGenerator and a ~MultihopD2DStatistics module sit beside them, wired to
+// nothing.
+//
 network MultiCell_D2DMultihop
 {
     parameters:
@@ -39,16 +50,25 @@ network MultiCell_D2DMultihop
             @display("p=90,24;is=s");
         }
         routingRecorder: RoutingTableRecorder {
-            @display("p=90,70;is=s");
+            @display("p=90,74;is=s");
         }
         configurator: Ipv4NetworkConfigurator {
-            @display("p=90,121");
+            @display("p=90,124;is=s");
         }
         binder: Binder {
-            @display("p=90,171;is=s");
+            @display("p=90,174;is=s");
+        }
+        d2dBinder: D2dBinder {
+            @display("p=90,424;is=s");
+        }
+        coreControl: CoreControl {
+            @display("p=90,374;is=s");
+        }
+        bearerConfigurator: BearerConfigurator {
+            @display("p=90,224;is=s");
         }
         carrierAggregation: CarrierAggregation {
-            @display("p=50,258;is=s");
+            @display("p=90,274;is=s");
         }
         server: StandardHost {
             @display("p=500,50;is=n;i=device/server");
@@ -105,10 +125,10 @@ network MultiCell_D2DMultihop
             @display("p=1900,450;is=s");
         }
         eventGenerator: EventGenerator {
-            @display("p=90,222;is=s");
+            @display("p=90,324;is=s");
         }
         d2dMultihopStatistics: MultihopD2DStatistics {
-            @display("p=90,272;is=s");
+            @display("p=90,374;is=s");
         }
     connections:
         router1.pppg++ <--> Eth10G <--> eNodeB1.ppp;
@@ -121,6 +141,6 @@ network MultiCell_D2DMultihop
         router3.pppg++ <--> Eth10G <--> pgw.pppg++;
         router4.pppg++ <--> Eth10G <--> pgw.pppg++;
         router5.pppg++ <--> Eth10G <--> pgw.pppg++;
-        router.pppg++ <--> Eth10G <--> pgw.filterGate;
+        router.pppg++ <--> Eth10G <--> pgw.dnPppg;
         server.pppg++ <--> Eth10G <--> router.pppg++;
 }

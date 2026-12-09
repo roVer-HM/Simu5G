@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2019-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -30,6 +31,11 @@ Define_Module(MecWarningAlertApp);
 
 using namespace inet;
 using namespace omnetpp;
+
+void MecWarningAlertApp::finish()
+{
+    ueSocket.destroy();
+}
 
 MecWarningAlertApp::~MecWarningAlertApp()
 {
@@ -65,6 +71,14 @@ void MecWarningAlertApp::initialize(int stage)
     // connect with the service registry
     cMessage *msg = new cMessage("connectMp1");
     scheduleAt(simTime() + 0, msg);
+
+    WATCH(ueAppAddress);
+    WATCH(ueAppPort);
+    WATCH(subId);
+    WATCH(circle);
+    WATCH(centerPositionX);
+    WATCH(centerPositionY);
+    WATCH(radius);
 }
 
 void MecWarningAlertApp::handleUeMessage(cMessage *msg)

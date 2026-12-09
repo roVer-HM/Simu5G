@@ -1,7 +1,8 @@
 //
 //                  Simu5G
 //
-// Authors: Giovanni Nardini, Giovanni Stea, Antonio Virdis (University of Pisa)
+// Copyright (C) 2012-2021 Giovanni Nardini, Giovanni Stea, Antonio Virdis et al. (University of Pisa)
+// Copyright (C) 2022-2026 Giovanni Nardini, Giovanni Stea et al. (University of Pisa)
 //
 // This file is part of a software released under the license included in file
 // "license.pdf". Please read LICENSE and README files before using it.
@@ -16,12 +17,13 @@
 #include <inet/networklayer/common/L3AddressResolver.h>
 
 #include "simu5g/common/binder/Binder.h"
+#include "simu5g/corenetwork/userPlaneNodeControl/UserPlaneNodeControl.h"
 #include "simu5g/corenetwork/statsCollector/BaseStationStatsCollector.h"
 #include "simu5g/corenetwork/statsCollector/UeStatsCollector.h"
 #include "simu5g/stack/mac/LteMacUe.h"
-#include "simu5g/stack/phy/LtePhyUe.h"
+#include "simu5g/stack/phy/PhyUe.h"
 #include "simu5g/common/cellInfo/CellInfo.h"
-#include "simu5g/stack/rrc/Rrc.h"
+#include "simu5g/common/InitStages.h"
 
 namespace simu5g {
 
@@ -31,6 +33,8 @@ using namespace std;
 using namespace inet;
 
 Define_Module(Binder);
+
+simsignal_t Binder::nodeUnregisteredSignal_ = cComponent::registerSignal("nodeUnregistered");
 
 void Binder::registerCarrier(GHz carrierFrequency, unsigned int carrierNumBands, unsigned int numerologyIndex, bool useTdd, unsigned int tddNumSymbolsDl, unsigned int tddNumSymbolsUl)
 {
@@ -138,13 +142,23 @@ SlotFormat Binder::getSlotFormat(GHz carrierFrequency)
     return it->second.slotFormat;
 }
 
+void Binder::registerUserPlaneNode(UserPlaneNodeControl *module, CoreNodeType type, const std::string& gateway)
+{
+    Enter_Method_Silent("registerUserPlaneNode");
+    if (getSimulation()->getContextType() != CTX_INITIALIZE)
+        throw cRuntimeError("Binder: user plane nodes register during initialization only, not %s", check_and_cast<cModule *>(module)->getFullPath().c_str());
+    if (isBaseStation(type))
+        throw cRuntimeError("Binder: %s is in a base station, which is no user plane node", check_and_cast<cModule *>(module)->getFullPath().c_str());
+    userPlaneNodes_.push_back(UserPlaneNodeRegistration{module, type, gateway});
+}
+
 void Binder::registerNode(MacNodeId nodeId, cModule *nodeModule, RanNodeType type, bool isNr)
 {
     Enter_Method_Silent();
 
     // validate input
     if (nodeInfoMap_.find(nodeId) != nodeInfoMap_.end())
-        throw cRuntimeError("Cannot register node %s in Binder: macNodeId %d already occupied", nodeModule->getFullPath().c_str(), (unsigned short) nodeId);
+        throw cRuntimeError("Cannot register node %s in Binder: macNodeId %d already occupied", nodeModule->getFullPath().c_str(), num(nodeId));
 
     if (type == NODEB) {
         if (getNodeTypeById(nodeId) != NODEB)
@@ -153,6 +167,9 @@ void Binder::registerNode(MacNodeId nodeId, cModule *nodeModule, RanNodeType typ
     else if (type == UE) {
         if (getNodeTypeById(nodeId) != UE)
             throw cRuntimeError("Cannot register node %s in Binder: Wrong macNodeId %d: Does not correspond to the range Simu5G reserves for UE nodes", nodeModule->getFullPath().c_str(), num(nodeId));
+        if (num(nodeId) >= BGUE_MIN_ID)
+            throw cRuntimeError("Cannot register node %s in Binder: macNodeId %d is in the range of background UEs (%d and up); at most %d NR UEs have ids",
+                    nodeModule->getFullPath().c_str(), num(nodeId), BGUE_MIN_ID, BGUE_MIN_ID - NR_UE_MIN_ID);
         if (isNr != (num(nodeId) >= NR_UE_MIN_ID))
             throw cRuntimeError("Cannot register node %s in Binder: Wrong macNodeId %d: Technology (LTE/NR) mismatch", nodeModule->getFullPath().c_str(), num(nodeId));
     }
@@ -165,7 +182,18 @@ void Binder::registerNode(MacNodeId nodeId, cModule *nodeModule, RanNodeType typ
     // registering new node
     NodeInfo nodeInfo;
     nodeInfo.moduleRef = nodeModule;
+    nodeInfo.isNr = isNr;
     nodeInfoMap_[nodeId] = nodeInfo;
+}
+
+bool Binder::isNrNodeB(MacNodeId nodeB)
+{
+    if (nodeB == NODEID_NONE || getNodeTypeById(nodeB) != NODEB)
+        throw cRuntimeError("Binder::isNrNodeB(): %hu is not a base station's node id", num(nodeB));
+    auto it = nodeInfoMap_.find(nodeB);
+    if (it == nodeInfoMap_.end())
+        throw cRuntimeError("Binder::isNrNodeB(): node %hu is not registered", num(nodeB));
+    return it->second.isNr;
 }
 
 void Binder::unregisterNode(MacNodeId id)
@@ -187,15 +215,38 @@ void Binder::unregisterNode(MacNodeId id)
         mac->unregisterHarqBufferRx(id);
     }
 
-    // if this is an UE, remove 'id' from the UE info list
-    if (getNodeTypeById(id) == UE)
-        ueList_.erase(std::remove_if(ueList_.begin(), ueList_.end(),
-                               [id](UeInfo *n) { return n->id == id; }), ueList_.end());
-
     // remove 'id' from consolidated node info map
     if (nodeInfoMap_.erase(id) != 1) {
         throw cRuntimeError("Cannot unregister node - node id %d - not found", num(id));
     }
+
+    // Drop the UE from the UE list too. It is iterated by code that then queries the node
+    // by id -- e.g. PhyEnbD2D::requestFeedback()'s D2D feedback loop, which called
+    // D2dBinder::getD2DCapability() on the departed id and tripped its "is a valid UE"
+    // assert -- and its 'ue'/'phy' members point at modules that are being deleted. The
+    // Binder owns these objects (see ~Binder), so free it here.
+    for (auto it = ueList_.begin(); it != ueList_.end(); ) {
+        if ((*it)->id == id) {
+            delete *it;
+            it = ueList_.erase(it);
+        }
+        else {
+            ++it;
+        }
+    }
+
+    // Everything else this Binder keys by node id. A node that leaves mid-simulation (Veins
+    // removing an arrived vehicle) used to be erased from only some of these, so later lookups
+    // and iterations still found it and then asserted that it is a valid, registered UE.
+    for (auto it = ipAddressToNrMacNodeId_.begin(); it != ipAddressToNrMacNodeId_.end(); ) {
+        if (it->second == id)
+            it = ipAddressToNrMacNodeId_.erase(it);
+        else
+            ++it;
+    }
+
+    nodeGroupMemberships_.erase(id);
+    ueNumerologyIndex_.erase(id);
     // remove 'id' from ulTransmissionMap_ if currently scheduled
     for (auto& carrier : ulTransmissionMap_) { // all carrier frequency
         for (auto& bands : carrier.second) { // all RB's for current and last TTI (vector<vector<vector<UeAllocationInfo>>>)
@@ -211,6 +262,13 @@ void Binder::unregisterNode(MacNodeId id)
             }
         }
     }
+
+    // Tell the rest of the model, so that state this Binder does not own can be purged too.
+    // Everything keyed by node id has the same problem: a departed id that stays behind is
+    // later handed back to a lookup that asserts it is a registered node. The optional D2D
+    // layer is one such holder (D2dBinder, and the D2D AMCs) and must not be referenced from
+    // here, hence the signal rather than a direct call.
+    emit(nodeUnregisteredSignal_, (long)num(id));
 }
 
 void Binder::registerServingNode(MacNodeId enbId, MacNodeId ueId)
@@ -243,7 +301,8 @@ void Binder::unregisterServingNode(MacNodeId enbId, MacNodeId ueId)
 MacNodeId Binder::getServingNode(MacNodeId ueId)
 {
     ASSERT(getNodeTypeById(ueId) == UE);
-    return servingNode_[num(ueId)]; // overindexing extends vector with zeroes, which is fine
+    // A UE that has not registered a serving node yet has no slot in the vector.
+    return num(ueId) < servingNode_.size() ? servingNode_[num(ueId)] : NODEID_NONE;
 }
 
 void Binder::registerMasterNode(MacNodeId masterId, MacNodeId slaveId)
@@ -271,36 +330,31 @@ void Binder::initialize(int stage)
         phyPisaData.setBlerShift(par("blerShift"));
         networkName_ = getSystemModule()->getName();
 
-        // Add WATCH macros for all member variables
         WATCH(networkName_);
-        WATCH_MAP(ipAddressToMacNodeId_);
-        WATCH_MAP(ipAddressToNrMacNodeId_);
-        // WATCH_MAP(nodeInfoMap_); // Commented out - contains complex NodeInfo structs that don't have stream operators
-        WATCH_VECTOR(servingNode_);
-        WATCH_VECTOR(secondaryNodeToMasterNodeOrSelf_);
-        WATCH_SET(mecHostAddress_);
-        WATCH_MAP(mecHostToUpfAddress_);
-        // WATCH_MAP(extCellList_); // Commented out - contains vectors of ExtCell* pointers that don't have stream operators
-        // WATCH_MAP(bgSchedulerList_); // Commented out - contains vectors of BackgroundScheduler* pointers that don't have stream operators
-        WATCH_PTRVECTOR(enbList_); // Commented out - contains EnbInfo* pointers that don't have stream operators
-        WATCH_PTRVECTOR(ueList_); // Commented out - contains UeInfo* pointers that don't have stream operators
-        WATCH_PTRVECTOR(bgTrafficManagerList_); // Commented out - contains BgTrafficManagerInfo* pointers that don't have stream operators
+        WATCH(ipAddressToMacNodeId_);
+        WATCH(ipAddressToNrMacNodeId_);
+        WATCH(servingNode_);
+        WATCH(secondaryNodeToMasterNodeOrSelf_);
+        WATCH(mecHostAddress_);
+        WATCH(mecHostToUpfAddress_);
+        WATCH(enbList_);
+        WATCH(ueList_);
+        WATCH(bgTrafficManagerList_);
         WATCH(totalBands_);
-        // WATCH_MAP(componentCarriers_); // Commented out - contains complex CarrierInfo structs that don't have stream operators
-        // WATCH_MAP(carrierUeMap_); // Commented out - contains sets that don't have stream operators
-        WATCH_MAP(carrierFreqToNumerologyIndex_);
-        WATCH_VECTOR(ueMaxNumerologyIndex_);
-        // WATCH_MAP(ueNumerologyIndex_); // Commented out - contains sets that don't have stream operators
-        // WATCH_MAP(ulTransmissionMap_); // Commented out - contains complex nested vectors that don't have stream operators
+        WATCH(componentCarriers_);
+        WATCH(carrierUeMap_);
+        WATCH(carrierFreqToNumerologyIndex_);
+        WATCH(ueMaxNumerologyIndex_);
+        WATCH(ueNumerologyIndex_);
+        WATCH(ulTransmissionMap_);
         WATCH(lastUpdateUplinkTransmissionInfo_);
         WATCH(lastUplinkTransmission_);
-        // WATCH_MAP(x2ListeningPorts_); // Commented out - contains lists that don't have stream operators
-        // WATCH_MAP(x2PeerAddress_); // Commented out - contains L3Address that doesn't have stream operator
-        // WATCH_MAP(d2dPeeringMap_); // Commented out - contains nested maps that don't have stream operators
-        // WATCH_MAP(multicastGroupMap_); // Commented out - contains sets that don't have stream operators
-        WATCH_SET(multicastTransmitterSet_);
-        WATCH_SET(ueHandoverTriggered_);
-        // WATCH_MAP(handoverTriggered_); // Commented out - contains pairs that don't have stream operators
+        WATCH(x2ListeningPorts_);
+        WATCH(x2PeerAddress_);
+        WATCH(nodeGroupMemberships_);
+        WATCH(multicastDestIdCounter_);
+        WATCH(multicastAddrToDestId_);
+        WATCH(multicastDestIdToAddr_);
     }
 }
 
@@ -335,7 +389,7 @@ void Binder::finish()
             double harqErrorRateUl = macUe->getHarqErrorRate(UL);
 
             // get average CQI
-            LtePhyUe *phyUe = check_and_cast<LtePhyUe *>(info->phy);
+            PhyUe *phyUe = check_and_cast<PhyUe *>(info->phy);
             double cqiDl = phyUe->getAverageCqi(DL);
             double cqiUl = phyUe->getAverageCqi(UL);
             double cqiVarianceDl = phyUe->getVarianceCqi(DL);
@@ -397,9 +451,9 @@ LteMacBase *Binder::getMacFromMacNodeId(MacNodeId id)
     return it->second.macModule;
 }
 
-MacNodeId Binder::getNextHop(MacNodeId nodeId)
+MacNodeId Binder::getServingNodeOrSelf(MacNodeId nodeId)
 {
-    return (nodeId == NODEID_NONE || getNodeTypeById(nodeId) == NODEB) ? nodeId : getServingNode(nodeId);
+    return getNodeTypeById(nodeId) == UE ? getServingNode(nodeId) : nodeId;
 }
 
 MacNodeId Binder::getMasterNodeOrSelf(MacNodeId secondaryEnbId)
@@ -426,8 +480,23 @@ MacNodeId Binder::getUeNodeId(MacNodeId ue, bool isNr)
     if (!isValidNodeId(ue) || getNodeTypeById(ue) != UE)
         throw cRuntimeError("Binder::getUeNodeId(): bad ueId %hu", num(ue));
 
-    inet::Ipv4Address ueIpAddr = getIPv4Address(ue);
-    if (ueIpAddr == inet::Ipv4Address::UNSPECIFIED_ADDRESS)
+    // any address of the UE will do: they all map to the same LTE/NR id pair
+    inet::L3Address ueIpAddr;
+    for (const auto& kv : ipAddressToMacNodeId_) {
+        if (kv.second == ue) {
+            ueIpAddr = kv.first;
+            break;
+        }
+    }
+    if (ueIpAddr.isUnspecified()) {
+        for (const auto& kv : ipAddressToNrMacNodeId_) {
+            if (kv.second == ue) {
+                ueIpAddr = kv.first;
+                break;
+            }
+        }
+    }
+    if (ueIpAddr.isUnspecified())
         throw cRuntimeError("Binder::getUeNodeId(): no IP address for UE %hu", num(ue));
 
     if (isNr) {
@@ -507,7 +576,7 @@ void Binder::initAndResetUlTransmissionInfo()
     lastUpdateUplinkTransmissionInfo_ = NOW;
 }
 
-void Binder::storeUlTransmissionMap(GHz carrierFreq, Remote antenna, RbMap& rbMap, MacNodeId nodeId, MacCellId cellId, LtePhyBase *phy, Direction dir)
+void Binder::storeUlTransmissionMap(GHz carrierFreq, Remote antenna, RbMap& rbMap, MacNodeId nodeId, MacCellId cellId, PhyBase *phy, Direction dir)
 {
     UeAllocationInfo info;
     info.nodeId = nodeId;
@@ -591,11 +660,13 @@ void Binder::registerX2Port(X2NodeId nodeId, int port)
 
 int Binder::getX2Port(X2NodeId nodeId)
 {
-    if (x2ListeningPorts_.find(nodeId) == x2ListeningPorts_.end())
-        throw cRuntimeError("Binder::getX2Port - No ports available on node %hu", num(nodeId));
+    // each X2 client takes a server port of its own at the peer
+    auto it = x2ListeningPorts_.find(nodeId);
+    if (it == x2ListeningPorts_.end() || it->second.empty())
+        throw cRuntimeError("Binder: node %d has no free X2 server port: more X2 clients connect to it than it has X2 apps (numX2Apps)", (int)num(nodeId));
 
-    int port = x2ListeningPorts_[nodeId].front();
-    x2ListeningPorts_[nodeId].pop_front();
+    int port = it->second.front();
+    it->second.pop_front();
     return port;
 }
 
@@ -629,105 +700,20 @@ bool Binder::isValidNodeId(MacNodeId  nodeId) const
     return nodeInfoMap_.find(nodeId) != nodeInfoMap_.end();
 }
 
-LteD2DMode Binder::computeD2DCapability(MacNodeId src, MacNodeId dst)
-{
-    LteMacBase *dstMac = getMacFromMacNodeId(dst);
-    if (dstMac->isD2DCapable()) {
-        // set the initial mode
-        if (servingNode_[num(src)] == servingNode_[num(dst)]) {
-            // if served by the same cell, then the mode is selected according to the corresponding parameter
-            LteMacBase *srcMac = getMacFromMacNodeId(src);
-            inet::NetworkInterface *srcNic = getContainingNicModule(srcMac);
-            bool d2dInitialMode = srcNic->hasPar("d2dInitialMode") ? srcNic->par("d2dInitialMode").boolValue() : false;
-            return d2dInitialMode ? DM : IM;
-        }
-        else {
-            // if served by different cells, then the mode can be IM only
-            return IM;
-        }
-    }
-    else {
-        // this is not a D2D-capable flow
-        return NONE;
-    }
-}
-
-bool Binder::checkD2DCapability(MacNodeId src, MacNodeId dst)
-{
-    ASSERT(getNodeTypeById(src) == UE && isValidNodeId(src));
-    ASSERT(getNodeTypeById(dst) == UE && isValidNodeId(dst));
-
-    // if the entry is missing, check if the receiver is D2D capable and update the map
-    if (!containsKey(d2dPeeringMap_, src) || !containsKey(d2dPeeringMap_[src], dst))
-    {
-        LteD2DMode mode = computeD2DCapability(src, dst);
-        if (mode == NONE) {
-            EV << "Binder::checkD2DCapability - UE " << src << " may not transmit to UE " << dst << " using D2D (UE " << dst << " is not D2D capable)" << endl;
-        }
-        else {
-            EV << "Binder::checkD2DCapability - UE " << src << " may transmit to UE " << dst << " using D2D (current mode " << (mode == DM ? "DM)" : "IM)") << endl;
-        }
-        d2dPeeringMap_[src][dst] = mode;
-        return mode != NONE;
-    }
-
-    // if an entry is present, and it is not NONE, this is a D2D-capable flow
-    return d2dPeeringMap_[src][dst] != NONE;
-}
-
-bool Binder::getD2DCapability(MacNodeId src, MacNodeId dst)
-{
-    ASSERT(getNodeTypeById(src) == UE && isValidNodeId(src));
-    ASSERT(getNodeTypeById(dst) == UE && isValidNodeId(dst));
-
-    // return true if the entry exists and it is not NONE, no matter if it is DM or IM
-    return containsKey(d2dPeeringMap_, src) && containsKey(d2dPeeringMap_[src], dst) && d2dPeeringMap_[src][dst] != NONE;
-}
-
-std::map<MacNodeId, std::map<MacNodeId, LteD2DMode>> *Binder::getD2DPeeringMap()
-{
-    return &d2dPeeringMap_;
-}
-
-LteD2DMode Binder::getD2DMode(MacNodeId src, MacNodeId dst)
-{
-    if (!getD2DCapability(src,dst))
-        throw cRuntimeError("Binder::getD2DMode - Node Id not valid. Src %hu Dst %hu", num(src), num(dst));
-
-    return d2dPeeringMap_[src][dst];
-}
-
-bool Binder::isFrequencyReuseEnabled(MacNodeId nodeId)
-{
-    // a d2d-enabled UE can use frequency reuse if it can communicate using DM with all its peers
-    // in fact, the scheduler does not know to which UE it will communicate when it grants some RBs
-    if (!containsKey(d2dPeeringMap_, nodeId) || d2dPeeringMap_[nodeId].empty())
-        return false;
-
-    for (const auto& [_, mode] : d2dPeeringMap_[nodeId])
-        if (mode == IM)
-            return false;
-    return true;
-}
-
 void Binder::joinMulticastGroup(MacNodeId nodeId, MacNodeId multicastDestId)
 {
     nodeGroupMemberships_[nodeId].insert(multicastDestId);
 }
 
+std::set<MacNodeId> Binder::getMulticastGroups(MacNodeId nodeId)
+{
+    auto it = nodeGroupMemberships_.find(nodeId);
+    return it != nodeGroupMemberships_.end() ? it->second : std::set<MacNodeId>();
+}
+
 bool Binder::isInMulticastGroup(MacNodeId nodeId, MacNodeId multicastDestId)
 {
     return inet::containsKey(nodeGroupMemberships_, nodeId) && inet::contains(nodeGroupMemberships_[nodeId], multicastDestId);
-}
-
-void Binder::addD2DMulticastTransmitter(MacNodeId nodeId)
-{
-    multicastTransmitterSet_.insert(nodeId);
-}
-
-std::set<MacNodeId>& Binder::getD2DMulticastTransmitters()
-{
-    return multicastTransmitterSet_;
 }
 
 void Binder::updateUeInfoCellId(MacNodeId id, MacCellId newCellId)
@@ -738,40 +724,6 @@ void Binder::updateUeInfoCellId(MacNodeId id, MacCellId newCellId)
             return;
         }
     }
-}
-
-void Binder::addUeHandoverTriggered(MacNodeId nodeId)
-{
-    ueHandoverTriggered_.insert(nodeId);
-}
-
-bool Binder::hasUeHandoverTriggered(MacNodeId nodeId)
-{
-    return ueHandoverTriggered_.find(nodeId) != ueHandoverTriggered_.end();
-}
-
-void Binder::removeUeHandoverTriggered(MacNodeId nodeId)
-{
-    ueHandoverTriggered_.erase(nodeId);
-}
-
-void Binder::addHandoverTriggered(MacNodeId nodeId, MacNodeId srcId, MacNodeId destId)
-{
-    handoverTriggered_[nodeId] = {srcId, destId};
-}
-
-const std::pair<MacNodeId, MacNodeId> *Binder::getHandoverTriggered(MacNodeId nodeId)
-{
-    if (handoverTriggered_.find(nodeId) == handoverTriggered_.end())
-        return nullptr;
-    return &handoverTriggered_[nodeId];
-}
-
-void Binder::removeHandoverTriggered(MacNodeId nodeId)
-{
-    auto it = handoverTriggered_.find(nodeId);
-    if (it != handoverTriggered_.end())
-        handoverTriggered_.erase(it);
 }
 
 
@@ -875,8 +827,8 @@ bool Binder::isGNodeB(MacNodeId enbId)
 CellInfo *Binder::getCellInfoByNodeId(MacNodeId nodeId)
 {
     // Check if it is an eNodeB
-    // function GetNextHop returns nodeId
-    MacNodeId id = getNextHop(nodeId);
+    // function getServingNodeOrSelf returns nodeId
+    MacNodeId id = getServingNodeOrSelf(nodeId);
     cModule *module = getNodeModule(id);
     return module ? check_and_cast<CellInfo *>(module->getSubmodule("cellInfo")) : nullptr;
 }
@@ -905,28 +857,6 @@ cModule *Binder::getMacByNodeId(MacNodeId nodeId)
     if (isNrUe(nodeId))
         return module->getSubmodule("cellularNic")->getSubmodule("nrMac");
     return module->getSubmodule("cellularNic")->getSubmodule("mac");
-}
-
-cModule *Binder::getRlcByNodeId(MacNodeId nodeId, LteRlcType rlcType)
-{
-    cModule *module = getNodeModule(nodeId);
-    if (module == nullptr) {
-        return nullptr;
-    }
-    if (isNrUe(nodeId))
-        return module->getSubmodule("cellularNic")->getSubmodule("nrRlc")->getSubmodule(rlcTypeToA(rlcType).c_str());
-    return module->getSubmodule("cellularNic")->getSubmodule("rlc")->getSubmodule(rlcTypeToA(rlcType).c_str());
-}
-
-cModule *Binder::getPdcpByNodeId(MacNodeId nodeId)
-{
-    // UE might have left the simulation, return NULL in this case
-    // since we do not have a MAC-Module anymore
-    cModule *module = getNodeModule(nodeId);
-    if (module == nullptr) {
-        return nullptr;
-    }
-    return module->getSubmodule("cellularNic")->getSubmodule("pdcp");
 }
 
 MacNodeId Binder::getOrAssignDestIdForMulticastAddress(inet::Ipv4Address multicastAddr)
@@ -967,124 +897,13 @@ cModule *Binder::getRrcByNodeId(MacNodeId nodeId)
     return module->getSubmodule("cellularNic")->getSubmodule("rrc");
 }
 
-bool Binder::isDualConnectivityRequired(FlowControlInfo *info)
+cModule *Binder::getIp2NicByNodeId(MacNodeId nodeId)
 {
-    MacNodeId sourceId = info->getSourceId();
-    MacNodeId destId = info->getDestId();
-
-    // Part 1: Check if NodeB is in DC setup
-    MacNodeId nodeB = (getNodeTypeById(sourceId) == UE) ? getServingNode(sourceId) : sourceId;
-    ASSERT(nodeB != NODEID_NONE);
-
-    MacNodeId secondaryNode = getSecondaryNode(nodeB);
-    MacNodeId masterNode = getMasterNodeOrSelf(nodeB);
-    bool nodeBInDC = (secondaryNode != NODEID_NONE) || (masterNode != nodeB);
-
-    // Part 2: Check if UE is dual technology capable
-    MacNodeId ue = getNodeTypeById(sourceId) == UE ? sourceId :
-                   getNodeTypeById(destId) == UE ? destId :
-                   NODEID_NONE;
-
-    bool ueIsDualTech = false;  //TODO true? if a nodeB in DC setup sends multicast, can it use dual connectivity?
-    if (ue != NODEID_NONE) {
-        Rrc *rrc = check_and_cast<Rrc*>(getRrcByNodeId(ue));
-        ueIsDualTech = rrc->isDualTechnology();
+    cModule *module = getNodeModule(nodeId);
+    if (module == nullptr) {
+        return nullptr;
     }
-
-    return nodeBInDC && ueIsDualTech;
-}
-
-void Binder::establishUnidirectionalDataConnection(FlowControlInfo *info)
-{
-    bool dualConnected = isDualConnectivityRequired(info);
-    if (!dualConnected) {
-        createConnection(info, true);
-    }
-    else {
-        MacNodeId sourceId = info->getSourceId();
-        MacNodeId destId = info->getDestId();
-        bool isMulticast = info->getMulticastGroupId() != NODEID_NONE;
-
-        // Get UE RRC if any endpoint is UE
-        Rrc *ueRrc = (getNodeTypeById(sourceId) == UE) ? check_and_cast<Rrc*>(getRrcByNodeId(sourceId)) :
-                     (!isMulticast && getNodeTypeById(destId) == UE) ? check_and_cast<Rrc*>(getRrcByNodeId(destId)) :
-                     nullptr;
-
-        //TODO assert that master is LTE, and secondary is NT;   alternatively, choose the UE nodeId that matches the technology of the NODEB
-
-        // LTE Connection (Master)
-        FlowControlInfo lteInfo = *info;
-        lteInfo.setSourceId(getNodeTypeById(sourceId) == UE ?
-                            ueRrc->getLteNodeId() :
-                            getMasterNodeOrSelf(sourceId));
-        if (!isMulticast) {  // Only set destId for unicast
-            lteInfo.setDestId(getNodeTypeById(destId) == UE ?
-                              ueRrc->getLteNodeId() :
-                              getMasterNodeOrSelf(destId));
-        }
-        createConnection(&lteInfo, true);
-
-        // NR Connection (Secondary)
-        FlowControlInfo nrInfo = *info;
-        nrInfo.setSourceId(getNodeTypeById(sourceId) == UE ?
-                           ueRrc->getNrNodeId() :
-                           getSecondaryNode(getMasterNodeOrSelf(sourceId)));
-        if (!isMulticast) {  // Only set destId for unicast
-            nrInfo.setDestId(getNodeTypeById(destId) == UE ?
-                             ueRrc->getNrNodeId() :
-                             getSecondaryNode(getMasterNodeOrSelf(destId)));
-        }
-        createConnection(&nrInfo, false);
-    }
-}
-
-void Binder::createConnection(FlowControlInfo *lteInfo, bool withPdcp)
-{
-    MacNodeId sourceId = lteInfo->getSourceId();
-    MacNodeId destId = lteInfo->getDestId();
-    MacNodeId groupId = lteInfo->getMulticastGroupId();
-
-    EV << "Binder::establishUnidirectionalDataConnection - establishing connection from sourceId=" << sourceId
-       << " to destId=" << destId << " groupId=" << groupId << endl;
-
-    bool sourceIsEnb = getNodeTypeById(sourceId) == NODEB;
-    bool destIsEnb = getNodeTypeById(destId) == NODEB;
-    ASSERT(!sourceIsEnb || !destIsEnb);  // they cannot be both NodeBs
-
-    createOutgoingConnectionOnNode(sourceId, lteInfo, getNodeTypeById(sourceId)==UE || withPdcp);
-    establishIncomingConnections(lteInfo, withPdcp);
-}
-
-void Binder::establishIncomingConnections(FlowControlInfo *lteInfo, bool withPdcp) {
-    MacNodeId sourceId = lteInfo->getSourceId();
-    MacNodeId destId = lteInfo->getDestId();
-    MacNodeId groupId = lteInfo->getMulticastGroupId();
-
-    if (groupId == NODEID_NONE) {
-        createIncomingConnectionOnNode(destId, lteInfo, getNodeTypeById(destId)==UE || withPdcp);
-    }
-    else {
-        for (auto& [nodeId,_] : getNodeInfoMap())  //TODO use lte ones if LTE in DC setup, and NR ones if NR in DC setup
-            // temporary workaround - assume same technology for multicast group by creating the incoming
-            // data connection only, if isNrUe is same for the node and the source
-            if (nodeId != sourceId && isInMulticastGroup(nodeId, groupId) && isNrUe(nodeId) == isNrUe(sourceId))
-                createIncomingConnectionOnNode(nodeId, lteInfo, getNodeTypeById(nodeId)==UE || withPdcp);
-    }
-}
-
-
-void Binder::createIncomingConnectionOnNode(MacNodeId nodeId, FlowControlInfo *lteInfo, bool withPdcp)
-{
-    Rrc *rrc = check_and_cast<Rrc*>(getRrcByNodeId(nodeId));
-    if(!rrc->hasIncomingConnection(lteInfo)) {
-        rrc->createIncomingConnection(lteInfo, withPdcp);
-    }
-}
-
-void Binder::createOutgoingConnectionOnNode(MacNodeId nodeId, FlowControlInfo *lteInfo, bool withPdcp)
-{
-    Rrc *rrc = check_and_cast<Rrc*>(getRrcByNodeId(nodeId));
-    rrc->createOutgoingConnection(lteInfo, withPdcp);
+    return module->getSubmodule("cellularNic")->getSubmodule("ip2nic");
 }
 
 } //namespace
