@@ -106,6 +106,26 @@ void LteMacEnb::deleteQueues(MacNodeId nodeId)
 
     // remove pending RAC requests
     enbSchedulerUl_->removePendingRac(nodeId);
+
+    // discard the node's RAC requests still awaiting collision resolution: resolving
+    // them would signal a RAC for a node this base station no longer serves
+    for (auto it = pendingRacRequests_.begin(); it != pendingRacRequests_.end(); ) {
+        auto& pkts = it->second;
+        for (auto pit = pkts.begin(); pit != pkts.end(); ) {
+            if ((*pit)->getTag<UserControlInfo>()->getSourceId() == nodeId) {
+                EV << NOW << " LteMacEnb::deleteQueues - discarding pending RAC request of node " << nodeId
+                   << " (preamble " << it->first << ")" << endl;
+                delete *pit;
+                pit = pkts.erase(pit);
+            }
+            else
+                ++pit;
+        }
+        if (pkts.empty())
+            it = pendingRacRequests_.erase(it);
+        else
+            ++it;
+    }
 }
 
 void LteMacEnb::initialize(int stage)
